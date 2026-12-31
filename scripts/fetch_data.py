@@ -12,7 +12,7 @@ DATA = ROOT / "data"
 CFG = json.load(open(ROOT / "scripts" / "config.json", encoding="utf-8"))
 TODAY = dt.date.today()
 BACKFILL = int(os.environ.get("BACKFILL_DAYS", "30") or 30)     # 최초 1회 365 등으로 과거 데이터 채우기
-MAX_CALLS = int(os.environ.get("MAX_API_CALLS", "700") or 700)  # 1회 실행당 축산물 API 호출 상한(일일 한도 보호)
+HIST_CAP = int(os.environ.get("HIST_CALL_CAP", "300") or 300)    # 축종별 '일별 이력 채우기'에 쓰는 호출 상한(일일 한도 보호)
 KEEP_DAYS = 800
 CALLS = 0
 
@@ -149,37 +149,50 @@ def _wavg(pairs):
         return sum(p * c for p, c in pairs) / tot, tot
     return None
 
-# ----- 등급별 경락가격: 전국(제주 제외) / 제주 / 부경축공 -----
+# ----- 경락가격 공용 로직 -----
 AGG_NAMES = {"전체", "합계", "계", "소계", "평균"}
 def is_out(g):          # 등외 여부
     return "등외" in g or g.upper() in ("E", "외")
 def grade_label(g):
     return g if ("등" in g or not g) else g + "등급"
 
-_memo = {}
-GRADE_NAMES_SEEN = set()
-def pig_stats(start, end):
-    """기간(start~end)의 탕박 돼지 경락 통계. 반환: {"nat":(가격,두수)|None, "jeju":..., "bk":..., "grades":[...]}"""
-    k = (start, end)
-    if k in _memo:
-        return _memo[k]
-    b = CFG["pig_grade"]
+_rows_memo = {}
+GRADE_NAMES_SEEN = {"pig": set(), "cattle": set()}
+def grade_rows(op, start, end, sexes, extra):
+    """기간 내 등급별 경락 행. 성별 코드별로 조회해 합침(같은 조건 재호출은 캐시)."""
+    k = (op, start, end, tuple(sexes), tuple(sorted(extra.items())))
+    if k in _rows_memo:
+        return _rows_memo[k]
     rows = []
-    for sex in b["sex"]:
+    for sex in sexes:
         try:
-            items, _ = ekape(b["op"], startYmd=start.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"),
-                             skinYn=b["skin"], sexCd=sex, egradeExceptYn="Y")
+            items, _ = ekape(op, startYmd=start.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"), sexCd=sex, **extra)
             rows += items
         except RuntimeError as e:
             if not is_nodata(e):
                 raise
+    _rows_memo[k] = rows
+    return rows
+
+def month_range(y, m):
+    return dt.date(y, m, 1), dt.date(y, m, calendar.monthrange(y, m)[1])
+
+# ----- 돼지 -----
+_memo = {}
+def pig_stats(start, end):
+    """탕박 돼지 경락 통계. {"nat":(가격,두수)|None, "jeju":.., "bk":.., "grades":[...]}"""
+    k = (start, end)
+    if k in _memo:
+        return _memo[k]
+    b = CFG["pig_grade"]
+    rows = grade_rows(b["op"], start, end, b["sex"], {"skinYn": b["skin"], "egradeExceptYn": "Y"})
     acc = {c: [] for c in b["cols"] if c != "all"}
     grades = {}
     for r in rows:
         g = r.get(b["grade_field"], "").strip()
         if g in AGG_NAMES:
             continue
-        GRADE_NAMES_SEEN.add(g)
+        GRADE_NAMES_SEEN["pig"].add(g)
         out = is_out(g)
         for c, (pf, cf) in b["cols"].items():
             p, n = num(r.get(pf)), num(r.get(cf)) or 0
@@ -201,41 +214,81 @@ def pig_stats(start, end):
     _memo[k] = res
     return res
 
-def month_range(y, m):
-    return dt.date(y, m, 1), dt.date(y, m, calendar.monthrange(y, m)[1])
+def _count(rows, cf):
+    return sum((num(r.get(cf)) or 0) for r in rows if r.get(CFG["pig_grade"]["grade_field"], "").strip() not in AGG_NAMES)
 
-CARD_DEFS = [("nat", "전국(등외, 제주 제외)"), ("jeju", "제주도(등외 제외)"), ("bk", "부경축공(등외 제외)")]
+def pig_volume(start, end):
+    """도매시장 경락두수(전체=탕박+박피, 탕박). 등급별 두수 합."""
+    b = CFG["pig_grade"]; cf = b["cols"]["all"][1]
+    tb = _count(grade_rows(b["op"], start, end, b["sex"], {"skinYn": "Y", "egradeExceptYn": "Y"}), cf)
+    pk = _count(grade_rows(b["op"], start, end, b["sex"], {"skinYn": "N", "egradeExceptYn": "Y"}), cf)
+    return {"total": tb + pk, "tb": tb}
 
-def compute_pig_cards():
-    """KAPE 돼지 경락가격 패널과 같은 구성: 현재가 + 4가지 비교."""
-    if not _key():
-        return None
+PIG_CARDS = [("nat", "전국(등외, 제주 제외)"), ("jeju", "제주도(등외 제외)"), ("bk", "부경축공(등외 제외)")]
+PIG_VOL = [("total", "전체(탕박+박피)"), ("tb", "탕박")]
+
+# ----- 한우 -----
+_cmemo = {}
+def cattle_stats(start, end):
+    """한우 경락(결함·등외 제외) 가격/두수: cow_nat, steer_nat, steer_eum ..."""
+    k = (start, end)
+    if k in _cmemo:
+        return _cmemo[k]
+    b = CFG["cattle"]; res = {}
+    for sk, code in b["sex"].items():
+        rows = grade_rows(b["op"], start, end, [code], {"breedCd": b["breed"], "qgradeYn": "N", "defectIncludeYn": b["defect"]})
+        for ck, (pf, cf) in b["cols"].items():
+            pairs = []
+            for r in rows:
+                g = r.get(b["grade_field"], "").strip()
+                if g in AGG_NAMES:
+                    continue
+                GRADE_NAMES_SEEN["cattle"].add(g)
+                p, n = num(r.get(pf)), num(r.get(cf)) or 0
+                if p and n > 0 and not is_out(g):
+                    pairs.append((p, n))
+            res[f"{sk}_{ck}"] = _wavg(pairs)
+    _cmemo[k] = res
+    return res
+
+def cattle_volume(start, end):
+    b = CFG["cattle"]; cf = b["cols"]["nat"][1]
+    ex = {"breedCd": b["breed"], "qgradeYn": "N", "defectIncludeYn": "Y"}
+    allv = _count_c(grade_rows(b["op"], start, end, b["vol_sexes"], ex), cf)
+    steer = _count_c(grade_rows(b["op"], start, end, [b["sex"]["steer"]], ex), cf)
+    return {"total": allv, "steer": steer}
+
+def _count_c(rows, cf):
+    return sum((num(r.get(cf)) or 0) for r in rows if r.get(CFG["cattle"]["grade_field"], "").strip() not in AGG_NAMES)
+
+CATTLE_CARDS = [("cow_nat", "전국 암소(결함, 등외 제외)"), ("steer_nat", "전국 거세(결함, 등외 제외)"), ("steer_eum", "농협음성 거세(결함, 등외 제외)")]
+CATTLE_VOL = [("total", "전체"), ("steer", "거세우")]
+
+# ----- 공용: 현재가 + 4가지 비교 카드 / 주간 두수 -----
+def make_cards(stats, defs):
     target = cur = None
     for back in range(8):
         d = TODAY - dt.timedelta(days=back)
-        s = pig_stats(d, d)
-        if s["nat"]:
+        s = stats(d, d)
+        if s.get(defs[0][0]):
             target, cur = d, s
             break
     if not target:
         return {}
-    r1 = pig_stats(target - dt.timedelta(days=7), target - dt.timedelta(days=7))                  # 전주 동요일
+    d7 = target - dt.timedelta(days=7)
+    r1 = stats(d7, d7)                                                                            # 전주 동요일
     mon = target - dt.timedelta(days=target.weekday() + 7)
-    r2 = pig_stats(mon, mon + dt.timedelta(days=6))                                              # 전주 일평균(월~일)
-    a, z = month_range(target.year - 1, target.month)
-    r3 = pig_stats(a, z)                                                                         # 전년 동월 일평균
-    r4s = []
-    for y in range(1, 6):                                                                        # 평년 동월 일평균 (직전 5개년 평균)
-        a, z = month_range(target.year - y, target.month)
-        r4s.append(pig_stats(a, z))
+    r2 = stats(mon, mon + dt.timedelta(days=6))                                                  # 전주 일평균(월~일)
+    r3 = stats(*month_range(target.year - 1, target.month))                                      # 전년 동월 일평균
+    r4s = [stats(*month_range(target.year - y, target.month)) for y in range(1, 6)]              # 평년 동월(직전 5개년)
     labels = ["전주 동요일 대비", "전주 일평균 대비", "전년 동월 일평균 대비", "평년 동월 일평균 대비"]
     cards = []
-    for key, title in CARD_DEFS:
-        if not cur[key]:
+    for key, title in defs:
+        if not cur.get(key):
             continue
         price = cur[key][0]
-        refs = [r1[key], r2[key], r3[key]]
-        vals = [x[0] for x in (s[key] for s in r4s) if x]
+        refs = [r1.get(key), r2.get(key), r3.get(key)]
+        vals = [x[0] for x in (s.get(key) for s in r4s) if x]
         refs.append((sum(vals) / len(vals), 0) if vals else None)
         cmp = []
         for lb, ref in zip(labels, refs):
@@ -245,44 +298,78 @@ def compute_pig_cards():
             else:
                 cmp.append({"label": lb, "diff": None, "pct": None})
         cards.append({"key": key, "title": title, "price": round(price), "cnt": int(cur[key][1]), "cmp": cmp})
-    return {"date": target.isoformat(), "cards": cards, "grades": cur["grades"], "target": target}
+    return {"date": target.isoformat(), "cards": cards, "cur": cur, "target": target}
 
-def update_nat_history():
-    """일별 전국 경락가(등외·제주 제외) 이력 누적. 호출 상한까지 최근일부터 채움."""
-    p = DATA / "pig_nat.json"
-    H = load(p, {"rows": {}, "empty": []})
+def weekly_volume(vol_fn, defs):
+    """최근 완료 주(월~일) 경락두수 + 전주 / 전년 동주 대비."""
+    end = TODAY - dt.timedelta(days=TODAY.weekday() + 1)
+    start = end - dt.timedelta(days=6)
+    cur = vol_fn(start, end)
+    prev = vol_fn(start - dt.timedelta(days=7), end - dt.timedelta(days=7))
+    ly = vol_fn(start - dt.timedelta(days=364), end - dt.timedelta(days=364))
+    if not any(cur.values()):
+        return {}
+    def cmp(v, ref, label):
+        if ref:
+            return {"label": label, "diff": round(v - ref), "pct": round((v - ref) / ref * 100, 1)}
+        return {"label": label, "diff": None, "pct": None}
+    items = [{"title": t, "value": int(cur[k]), "unit": "두", "cmp": [cmp(cur[k], prev[k], "전주 대비"), cmp(cur[k], ly[k], "전년 동주 대비")]} for k, t in defs]
+    return {"label": f"{start.month}/{start.day}~{end.month}/{end.day}", "items": items}
+
+def update_hist(path, day_fn, need):
+    """일별 값 이력 누적. 호출 상한(HIST_CAP)까지 최근일부터 채우고, 남은 과거는 다음 실행에서 이어서 채움."""
+    H = load(path, {"rows": {}, "empty": []})
     rows, empty = H.get("rows", {}), set(H.get("empty", []))
-    d, start = TODAY, TODAY - dt.timedelta(days=BACKFILL)
-    stopped = None
+    d, start, stopped, c0 = TODAY, TODAY - dt.timedelta(days=BACKFILL), None, CALLS
     while d >= start:
         iso = d.isoformat()
         recent = (TODAY - d).days <= 2          # 최근 2일은 늦게 확정될 수 있어 매번 다시 조회
         if d.weekday() != 6 and (recent or (iso not in rows and iso not in empty)):
-            if CALLS + 3 > MAX_CALLS:
+            if CALLS - c0 + need > HIST_CAP:
                 stopped = iso
                 break
             try:
-                s = pig_stats(d, d)
+                v = day_fn(d)
             except Exception as e:
                 stopped = f"{iso} ERROR {e}"
                 break
-            if s["nat"]:
-                rows[iso] = round(s["nat"][0])
+            if v:
+                rows[iso] = v
             elif not recent:
                 empty.add(iso)
         d -= dt.timedelta(days=1)
     cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
     rows = {k: v for k, v in rows.items() if k >= cut}
-    json.dump({"rows": rows, "empty": sorted(x for x in empty if x >= cut)}, open(p, "w", encoding="utf-8"), ensure_ascii=False)
-    return sorted(rows.items()), stopped
+    json.dump({"rows": rows, "empty": sorted(x for x in empty if x >= cut)}, open(path, "w", encoding="utf-8"), ensure_ascii=False)
+    return rows, stopped
 
-def fetch_pig_region(target):
-    b = CFG["pig_region"]
+def pig_day(d):
+    s = pig_stats(d, d)
+    return round(s["nat"][0]) if s.get("nat") else None
+
+def cattle_day(d):
+    s = cattle_stats(d, d)
+    v = {k: round(s[f"{k}_nat"][0]) for k in ("cow", "steer") if s.get(f"{k}_nat")}
+    return v or None
+
+def fetch_region(cfgkey, target, breed_filter=None):
+    b = CFG[cfgkey]
     if not _key():
         return None
     for back in range(5):
-        d = (target - dt.timedelta(days=back)).strftime("%Y%m%d")
-        items, _ = ekape(b["op"], baseYmd=d)
+        dd = target - dt.timedelta(days=back)
+        items = []
+        for fmt_ in ("%Y%m%d", "%Y-%m-%d"):                 # 가이드 예시가 서비스별로 달라 둘 다 시도
+            try:
+                items, _ = ekape(b["op"], baseYmd=dd.strftime(fmt_))
+            except RuntimeError as e:
+                if not is_nodata(e):
+                    raise
+            if items:
+                break
+        if breed_filter:
+            f = [i for i in items if breed_filter in i.get("judgeBreedNm", "")]
+            items = f or items
         acc = {}
         for i in items:
             p, c = num(i.get(b["price_field"])), num(i.get(b["count_field"])) or 0
@@ -296,6 +383,163 @@ def fetch_pig_region(target):
         if res:
             return res
     return []
+
+# ---------- 가금(육계·계란 등): 설정 기반 수집 ----------
+def fetch_poultry():
+    """config.json 의 poultry 항목(op, date_field, value_field ...)을 채우면 수집. 비어 있으면 건너뜀."""
+    out, st = {}, {}
+    if not _key():
+        return None, st
+    for sdef in CFG.get("poultry", []):
+        if not sdef.get("op"):
+            continue
+        try:
+            rows, cur = [], TODAY - dt.timedelta(days=BACKFILL)
+            while cur <= TODAY:
+                end = min(cur + dt.timedelta(days=int(sdef.get("chunk_days", 92)) - 1), TODAY)
+                page = 1
+                while True:
+                    params = dict(sdef.get("params", {}))
+                    items, total = ekape(sdef["op"], startYmd=cur.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"), numOfRows=1000, pageNo=page, **params)
+                    rows += items
+                    if page * 1000 >= total or not items:
+                        break
+                    page += 1
+                cur = end + dt.timedelta(days=1)
+            flt = sdef.get("filter", {})
+            ser = {}
+            for r in rows:
+                if all(r.get(k) == v for k, v in flt.items()):
+                    v = num(r.get(sdef["value_field"]))
+                    if v:
+                        ser[norm_date(r[sdef["date_field"]])] = v
+            out[sdef["key"]] = ser
+            st[sdef["key"]] = "ok(%d일)" % len(ser) if ser else ("데이터 없음. 응답 필드=%s" % (sorted(rows[0].keys()) if rows else "빈 응답"))
+        except Exception as e:
+            st[sdef["key"]] = f"ERROR {e}"
+    return out, st
+
+def series_cards(series, defs):
+    """일별 시계열(dict iso->값)로 현재가 + 4가지 비교 카드 생성."""
+    cards = []
+    for sdef in defs:
+        s = series.get(sdef["key"]) or {}
+        if not s:
+            continue
+        last = max(s); d = dt.date.fromisoformat(last); price = s[last]
+        def avg_range(a, b):
+            v = [x for k, x in s.items() if a.isoformat() <= k <= b.isoformat()]
+            return sum(v) / len(v) if v else None
+        mon = d - dt.timedelta(days=d.weekday() + 7)
+        refs = [s.get((d - dt.timedelta(days=7)).isoformat()), avg_range(mon, mon + dt.timedelta(days=6))]
+        a, z = month_range(d.year - 1, d.month); refs.append(avg_range(a, z))
+        vals = [avg_range(*month_range(d.year - y, d.month)) for y in range(1, 6)]
+        vals = [v for v in vals if v]
+        refs.append(sum(vals) / len(vals) if vals else None)
+        labels = ["전주 동요일 대비", "전주 일평균 대비", "전년 동월 일평균 대비", "평년 동월 일평균 대비"]
+        cmp = [{"label": lb, "diff": round(price - r), "pct": round((price - r) / r * 100, 1)} if r else {"label": lb, "diff": None, "pct": None} for lb, r in zip(labels, refs)]
+        cards.append({"key": sdef["key"], "title": sdef.get("label", sdef["key"]), "unit": sdef.get("unit", "원"), "price": round(price), "date": last, "cmp": cmp})
+    return cards
+
+# ---------- 질병 (농림축산식품 공공데이터포털: data.mafra.go.kr) ----------
+MAFRA_BASE = "http://211.237.50.150:7080/openapi"
+SIDO = [("서울", "서울"), ("부산", "부산"), ("대구", "대구"), ("인천", "인천"), ("광주", "광주"), ("대전", "대전"), ("울산", "울산"), ("세종", "세종"),
+        ("경기", "경기"), ("강원", "강원"), ("충청북", "충북"), ("충청남", "충남"), ("전라북", "전북"), ("전북", "전북"), ("전라남", "전남"),
+        ("경상북", "경북"), ("경상남", "경남"), ("제주", "제주")]
+def sido_of(addr):
+    for k, v in SIDO:
+        if addr.startswith(k):
+            return v
+    return "기타"
+
+def mafra(service, start, end, **params):
+    key = os.environ.get("MAFRA_API_KEY", "").strip()
+    q = ("?" + urllib.parse.urlencode(params)) if params else ""
+    raw = get(f"{MAFRA_BASE}/{key}/xml/{service}/{start}/{end}{q}")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise RuntimeError("XML 아님: " + raw[:200].decode("utf-8", "ignore"))
+    code = root.findtext(".//code") or root.findtext(".//CODE") or ""
+    if code.startswith(("ERROR", "INFO-1")) or code in ("INFO-100",):
+        raise RuntimeError("MAFRA %s %s" % (code, root.findtext(".//message") or ""))
+    rows = [{c.tag: (c.text or "").strip() for c in r} for r in root.iter("row")]
+    total = num(root.findtext(".//totalCnt"))
+    return rows, int(total) if total is not None else len(rows)
+
+DISEASE_SVC = "Grid_20151204000000000316_1"   # 가축질병발생정보 (건별)
+STATS_SVC = "Grid_20220621000000000615_1"     # 질병발생 통계 (월별, 시도별)
+
+def fetch_outbreaks():
+    """건별 발생정보에서 최근 400일분을 가져와 질병별 월별 건수 / 시도별 건수 / 최근 목록으로 요약. 농장명은 저장하지 않음."""
+    if not os.environ.get("MAFRA_API_KEY", "").strip():
+        return None
+    first, total = mafra(DISEASE_SVC, 1, 1)
+    if total == 0:
+        return {}
+    cutoff = (TODAY - dt.timedelta(days=400)).isoformat()
+    def dates(rs):
+        return [norm_date(r.get("OCCRRNC_DE", "")) for r in rs if r.get("OCCRRNC_DE")]
+    head, _ = mafra(DISEASE_SVC, 1, min(1000, total))
+    tail_start = max(1, total - 999)
+    tail, _ = mafra(DISEASE_SVC, tail_start, total)
+    newest_at_end = (max(dates(tail) or [""]) >= max(dates(head) or [""]))   # 정렬 방향 자동 판별
+    rows = list(tail if newest_at_end else head)
+    pos = tail_start if newest_at_end else 1
+    for _ in range(8):
+        if min(dates(rows[-1000:]) or [cutoff]) < cutoff:
+            break
+        if newest_at_end:
+            if pos <= 1: break
+            ns = max(1, pos - 1000); chunk, _ = mafra(DISEASE_SVC, ns, pos - 1); pos = ns
+        else:
+            ne = pos + 1000
+            if ne > total: break
+            chunk, _ = mafra(DISEASE_SVC, ne, min(ne + 999, total)); pos = ne
+        rows += chunk
+    recs = []
+    for r in rows:
+        d = norm_date(r.get("OCCRRNC_DE", "")) if r.get("OCCRRNC_DE") else ""
+        if not d or d < cutoff:
+            continue
+        addr = r.get("FARM_LOCPLC", "")
+        parts = addr.split()
+        recs.append({"date": d, "disease": r.get("LKNTS_NM", ""), "species": r.get("LVSTCKSPC_NM", ""),
+                     "sido": sido_of(addr), "sigungu": " ".join(parts[:2]) if parts else "", "cnt": int(num(r.get("OCCRRNC_LVSTCKCNT")) or 0)})
+    recs.sort(key=lambda x: x["date"], reverse=True)
+    monthly, sido = {}, {}
+    for x in recs:
+        monthly.setdefault(x["disease"], {}).setdefault(x["date"][:7], 0)
+        monthly[x["disease"]][x["date"][:7]] += 1
+        if x["date"] >= (TODAY - dt.timedelta(days=90)).isoformat():
+            sido.setdefault(x["disease"], {}).setdefault(x["sido"], 0)
+            sido[x["disease"]][x["sido"]] += 1
+    return {"latest": recs[0]["date"] if recs else "", "total_in_api": total, "monthly": monthly, "sido90": sido, "recent": recs[:60]}
+
+def fetch_disease_stats():
+    """월별·시도별 공식 통계(발생농가 건수). 연 마감 통계라 최근 월은 비어 있을 수 있음."""
+    if not os.environ.get("MAFRA_API_KEY", "").strip():
+        return None
+    out, y, m = {}, TODAY.year, TODAY.month
+    got = 0
+    for _ in range(24):
+        ym = f"{y}{m:02d}"
+        try:
+            rows, _ = mafra(STATS_SVC, 1, 1000, QRANT_COMPT_MT=ym)
+        except RuntimeError as e:
+            if "INFO-200" in str(e):
+                rows = []
+            else:
+                raise
+        for r in rows:
+            n = int(num(r.get("OCCRRNC_FRMHS_CNT")) or 0)
+            out.setdefault(r.get("DISE_CD_NM", ""), {}).setdefault(ym, 0)
+            out[r.get("DISE_CD_NM", "")][ym] += n
+        got += len(rows)
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return {"monthly_farms": out, "rows": got}
 
 # ---------- 뉴스 (Google News RSS: 제목·링크만) ----------
 def fetch_news(q):
@@ -331,6 +575,21 @@ def main():
         except Exception as e:
             status[key] = f"ERROR {e}"
 
+    # --- 가금(육계·계란 등) ---
+    try:
+        pser, pst = fetch_poultry()
+        if pser is None:
+            status["poultry"] = "skip(키 없음)"
+        elif not CFG.get("poultry") or not any(x.get("op") for x in CFG.get("poultry", [])):
+            status["poultry"] = "skip(config.json 의 poultry 미설정)"
+        else:
+            for k, v in pser.items():
+                merge("poultry:" + k, v)
+            for k, v in pst.items():
+                status["poultry:" + k] = v
+    except Exception as e:
+        status["poultry"] = f"ERROR {e}"
+
     cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
     for k in list(hist):
         if not k.startswith("_"):
@@ -344,48 +603,114 @@ def main():
     if "pig" in real:
         out["pig"]["series"] = ser("pig")          # 돈육대표가격(지수)
 
-    # --- 경락가격 카드(전국/제주/부경축공) + 등급별 ---
+    # --- 돼지: 경락가격 카드 + 등급별 + 이력 + 주간 두수 + 권역 ---
     target = None
     try:
-        pc = compute_pig_cards()
-        if pc is None:
+        pc = make_cards(pig_stats, PIG_CARDS)
+        if not _key():
             status["pig_cards"] = "skip(키 없음)"
         elif not pc:
             status["pig_cards"] = "최근 8일 데이터 없음 - 이전 값 유지"
         else:
             target = pc["target"]
             out["pig"]["cards"] = pc["cards"]; out["pig"]["card_date"] = pc["date"]
-            out["pig"]["grades"] = pc["grades"]; out["pig"]["grade_date"] = pc["date"]
+            out["pig"]["grades"] = pc["cur"]["grades"]; out["pig"]["grade_date"] = pc["date"]
             status["pig_cards"] = "ok(" + pc["date"] + ")"
     except Exception as e:
         status["pig_cards"] = f"ERROR {e}"
+    if _key():
+        try:
+            rows, stopped = update_hist(DATA / "pig_nat.json", pig_day, 3)
+            if rows:
+                out["pig"]["trend"] = {"nat": {"label": "전국(등외·제주 제외)", "series": sorted(rows.items())}}
+                out["pig"].pop("nat_series", None)
+            status["pig_history"] = "ok(%d일)" % len(rows) + (f" · 호출상한으로 중단: {stopped} 이전은 다음 실행에서 이어서 채움" if stopped else "")
+        except Exception as e:
+            status["pig_history"] = f"ERROR {e}"
+        try:
+            v = weekly_volume(pig_volume, PIG_VOL)
+            if v:
+                out["pig"]["volume"] = v
+            status["pig_volume"] = "ok" if v else "데이터 없음"
+        except Exception as e:
+            status["pig_volume"] = f"ERROR {e}"
+        try:
+            rg = fetch_region("pig_region", target or TODAY)
+            if rg:
+                out["pig"]["regions"] = rg
+            status["pig_region"] = "ok" if rg else "데이터 없음 - 이전 값 유지"
+        except Exception as e:
+            status["pig_region"] = f"ERROR {e}"
+
+        # --- 한우 ---
+        out.setdefault("cattle", {})
+        try:
+            cc = make_cards(cattle_stats, CATTLE_CARDS)
+            if cc:
+                out["cattle"]["cards"] = cc["cards"]; out["cattle"]["card_date"] = cc["date"]
+            status["cattle_cards"] = ("ok(" + cc["date"] + ")") if cc else "최근 8일 데이터 없음 - 이전 값 유지"
+        except Exception as e:
+            status["cattle_cards"] = f"ERROR {e}"
+        try:
+            rows, stopped = update_hist(DATA / "cattle_hist.json", cattle_day, 2)
+            if rows:
+                out["cattle"]["trend"] = {
+                    "steer": {"label": "전국 거세(결함·등외 제외)", "series": sorted((d, v["steer"]) for d, v in rows.items() if "steer" in v)},
+                    "cow": {"label": "전국 암소(결함·등외 제외)", "series": sorted((d, v["cow"]) for d, v in rows.items() if "cow" in v)}}
+            status["cattle_history"] = "ok(%d일)" % len(rows) + (f" · 호출상한으로 중단: {stopped} 이전은 다음 실행에서 이어서 채움" if stopped else "")
+        except Exception as e:
+            status["cattle_history"] = f"ERROR {e}"
+        try:
+            v = weekly_volume(cattle_volume, CATTLE_VOL)
+            if v:
+                out["cattle"]["volume"] = v
+            status["cattle_volume"] = "ok" if v else "데이터 없음"
+        except Exception as e:
+            status["cattle_volume"] = f"ERROR {e}"
+        try:
+            rg = fetch_region("cattle_region", target or TODAY, "한우")
+            if rg:
+                out["cattle"]["regions"] = rg
+            status["cattle_region"] = "ok" if rg else "데이터 없음 - 이전 값 유지"
+        except Exception as e:
+            status["cattle_region"] = f"ERROR {e}"
+        status["grade_names_seen"] = {k: sorted(v) for k, v in GRADE_NAMES_SEEN.items()}
+        status["api_calls"] = CALLS
+
+    # --- 가금 카드 ---
+    pdefs = [x for x in CFG.get("poultry", []) if x.get("op")]
+    pseries = {x["key"]: hist.get("poultry:" + x["key"], {}) for x in pdefs}
+    cards = series_cards(pseries, pdefs) if pdefs else []
+    if cards:
+        out["poultry"] = {"cards": cards, "series": {x["key"]: {"label": x.get("label", x["key"]), "series": sorted(pseries[x["key"]].items())[-400:]} for x in pdefs if pseries.get(x["key"])}}
+
+    # --- 질병 ---
     try:
-        series, stopped = update_nat_history()
-        if series:
-            out["pig"]["nat_series"] = series
-        status["pig_nat_history"] = "ok(%d일)" % len(series) + (f" · 호출상한으로 중단: {stopped} 이전은 다음 실행에서 이어서 채움" if stopped else "")
-    except Exception as e:
-        status["pig_nat_history"] = f"ERROR {e}"
-    try:
-        rg = fetch_pig_region(target or TODAY)
-        if rg is None:
-            status["pig_region"] = "skip(키 없음)"
-        elif rg:
-            out["pig"]["regions"] = rg; status["pig_region"] = "ok"
+        ob = fetch_outbreaks()
+        if ob is None:
+            status["disease_cases"] = "skip(MAFRA_API_KEY 없음)"
+        elif not ob:
+            status["disease_cases"] = "데이터 없음(INFO-200 등)"
         else:
-            status["pig_region"] = "데이터 없음 - 이전 값 유지"
+            out["disease"] = ob
+            status["disease_cases"] = "ok(최신 발생일 %s, 전체 %s건 중 최근분)" % (ob["latest"], ob["total_in_api"])
     except Exception as e:
-        status["pig_region"] = f"ERROR {e}"
-    status["grade_names_seen"] = sorted(GRADE_NAMES_SEEN)
-    status["api_calls"] = CALLS
+        status["disease_cases"] = f"ERROR {e}"
+    try:
+        ds = fetch_disease_stats()
+        if ds is None:
+            status["disease_stats"] = "skip(MAFRA_API_KEY 없음)"
+        elif ds["rows"]:
+            out["disease_stats"] = ds
+            status["disease_stats"] = "ok(%d행)" % ds["rows"]
+        else:
+            status["disease_stats"] = "최근 24개월 데이터 없음(연 마감 통계일 수 있음)"
+    except Exception as e:
+        status["disease_stats"] = f"ERROR {e}"
 
     sample = []
     if not out["pig"].get("cards") and "pig" not in real:
         sample.append("돈가")
-    if not out["pig"].get("grades"):
-        sample.append("등급별")
-    if not out["pig"].get("regions"):
-        sample.append("권역별")
     if "fx" in real:
         out["fx"] = {"series": ser("fx")}
     else:

@@ -7,20 +7,39 @@
     "date_field": "sumYmd",
     "label_field": "sableGubn",
     "price_field": "costAmt",
-    "label_priority": ["대표가격", "전체"],
+    "label_priority": [
+      "대표가격",
+      "전체"
+    ],
     "chunk_days": 31
   },
   "pig_grade": {
     "_설명": "돼지도체 등급별 경락가격 (auct/pigGrade). 탕박 기준, 성별(암/수/거세) 3회 조회 후 두수 가중평균. 컬럼: nat=제주제외전체, jeju=제주축협, bk=부경축공, all=전체",
     "op": "auct/pigGrade",
     "skin": "Y",
-    "sex": ["025001", "025002", "025003"],
+    "sex": [
+      "025001",
+      "025002",
+      "025003"
+    ],
     "grade_field": "gradeNm",
     "cols": {
-      "nat":  ["c_1101eTotAmt", "c_1101eTotCnt"],
-      "jeju": ["c_1101Amt", "c_1101Cnt"],
-      "bk":   ["c_0202Amt", "c_0202Cnt"],
-      "all":  ["CTotAmt", "CTotCnt"]
+      "nat": [
+        "c_1101eTotAmt",
+        "c_1101eTotCnt"
+      ],
+      "jeju": [
+        "c_1101Amt",
+        "c_1101Cnt"
+      ],
+      "bk": [
+        "c_0202Amt",
+        "c_0202Cnt"
+      ],
+      "all": [
+        "CTotAmt",
+        "CTotCnt"
+      ]
     }
   },
   "pig_region": {
@@ -36,5 +55,41 @@
     "구제역": "구제역",
     "PED": "돼지유행성설사병 OR PED 양돈",
     "PRRS": "PRRS 양돈 OR 돼지생식기호흡기증후군"
-  }
+  },
+  "cattle": {
+    "_설명": "한우 경락가격 (auct/cattle): 성별별 조회 후 등외 제외 두수 가중평균. 결함제외가격(N). nat=전체(CTotAmt), eum=농협음성(c_0513Amt). 암=025001, 수=025002, 거세=025003",
+    "op": "auct/cattle",
+    "breed": "024001",
+    "defect": "N",
+    "sex": {
+      "cow": "025001",
+      "steer": "025003"
+    },
+    "vol_sexes": [
+      "025001",
+      "025002",
+      "025003",
+      "025004"
+    ],
+    "grade_field": "gradeNm",
+    "cols": {
+      "nat": [
+        "CTotAmt",
+        "CTotCnt"
+      ],
+      "eum": [
+        "c_0513Amt",
+        "c_0513Cnt"
+      ]
+    }
+  },
+  "cattle_region": {
+    "_설명": "소 권역별 경락가격 (auct/cattleApperence), 한우만",
+    "op": "auct/cattleApperence",
+    "region_field": "localNm",
+    "price_field": "auctAmt",
+    "count_field": "auctCnt"
+  },
+  "poultry": [],
+  "_poultry_설명": "육계·계란 등: 가금산물 일일거래가격정보 API 활용신청 후 가이드의 오퍼레이션 주소(op)와 응답 필드명을 채우세요. 예) {\"key\":\"broiler_farm\",\"label\":\"육계 산지\",\"unit\":\"원/kg\",\"op\":\"poultry/chickenSanji\",\"params\":{},\"date_field\":\"\",\"value_field\":\"\",\"filter\":{}}"
 }
