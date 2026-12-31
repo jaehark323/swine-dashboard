@@ -13,8 +13,42 @@
     ],
     "chunk_days": 31
   },
+  "pig_detail": {
+    "_설명": "돼지도체 경락가격 상세정보(auct/pigPriceDetail, API 15번). 가격 = 거래대금(sumAuctAmt) ÷ 거래중량(sumWeight) = KAPE 산출 방식. skins: Y=탕박, N=박피(예: [\"Y\",\"N\"] 으로 바꾸면 탕박+박피 합산). all_mode: omit=도매시장코드(abattCd) 생략 시 전체 시장(기본), 로그에 경고가 나오면 sum_markets 로 변경. jeju=제주축협(1101), bk=부경축공(0202)",
+    "op": "auct/pigPriceDetail",
+    "skins": [
+      "Y"
+    ],
+    "sex": [
+      "025001",
+      "025002",
+      "025003"
+    ],
+    "jeju": "1101",
+    "bk": "0202",
+    "all_mode": "omit",
+    "markets": [
+      "0101",
+      "0201",
+      "0202",
+      "0302",
+      "0320",
+      "0323",
+      "0513",
+      "0613",
+      "0616",
+      "0714",
+      "0809",
+      "0905",
+      "1005",
+      "1101",
+      "1201",
+      "1301",
+      "1401"
+    ]
+  },
   "pig_grade": {
-    "_설명": "돼지도체 등급별 경락가격(auct/pigGrade). 탕박 기준, 성별 3회 조회 후 두수 가중평균. nat=제주제외전체, jeju=제주축협, bk=부경축공, all=전체",
+    "_설명": "pigGrade API: 주간 경락두수(volume)에만 사용",
     "op": "auct/pigGrade",
     "skin": "Y",
     "sex": [
@@ -49,7 +83,7 @@
     "count_field": "auctCnt"
   },
   "cattle": {
-    "_설명": "한우 경락가격(auct/cattle). 암=025001, 수=025002, 거세=025003. nat=전체, eum=농협음성",
+    "_설명": "한우 경락가격(auct/cattle). 암=025001, 수=025002, 거세=025003. nat=전체, eum=농협음성 (두수 가중평균)",
     "op": "auct/cattle",
     "breed": "024001",
     "defect": "N",

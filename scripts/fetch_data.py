@@ -1,6 +1,7 @@
 """매일 실행: 공개 소스에서 데이터를 수집해 data/*.json 을 갱신합니다.
  - 키는 환경변수(GitHub Secrets)로만 받습니다:  DATA_GO_KR_KEY, ECOS_KEY, MAFRA_API_KEY
  - 어떤 소스가 실패해도 나머지는 계속 진행하고, 실패한 항목은 이전 값을 유지합니다.
+ - 돼지 경락가격은 KAPE 산출 방식(전체거래대금 ÷ 전체거래중량, kg 가중평균)으로 계산합니다(auct/pigPriceDetail).
 """
 import os, json, csv, io, calendar, statistics, datetime as dt, urllib.request, urllib.parse
 import xml.etree.ElementTree as ET
@@ -13,9 +14,10 @@ CFG = json.load(open(ROOT / "scripts" / "config.json", encoding="utf-8"))
 KST = dt.timezone(dt.timedelta(hours=9))
 TODAY = dt.datetime.now(KST).date()
 BACKFILL = int(os.environ.get("BACKFILL_DAYS", "30") or 30)     # 최초 1회 365 등으로 과거 데이터 채우기
-HIST_CAP = int(os.environ.get("HIST_CALL_CAP", "300") or 300)   # 축종별 '일별 이력 채우기'에 쓰는 호출 상한(일일 한도 보호)
+HIST_CAP = int(os.environ.get("HIST_CALL_CAP", "200") or 200)   # 축종별 '일별 이력 채우기'에 쓰는 호출 상한(일일 한도 보호)
 MIN_RATIO = float(CFG.get("min_ratio", 0.3))                    # 두수가 최근 7일 중앙값의 이 비율 미만이면 '집계 중'으로 보고 제외
 KEEP_DAYS = 800
+PIG_VER = 2                                                     # 돼지 계산 방식 버전(바뀌면 이전 돼지 이력·캐시는 버림)
 CALLS = 0
 
 
@@ -184,7 +186,7 @@ GRADE_NAMES_SEEN = {"pig": set(), "cattle": set()}
 
 
 def grade_rows(op, start, end, sexes, extra):
-    """기간 내 등급별 경락 행. 성별 코드별로 조회해 합침(같은 조건 재호출은 캐시). 페이지가 여러 개면 모두 가져옴."""
+    """기간 내 등급별 경락 행(pigGrade·cattle 용). 성별 코드별로 조회해 합침(같은 조건 재호출은 캐시). 페이지가 여러 개면 모두 가져옴."""
     k = (op, start, end, tuple(sexes), tuple(sorted(extra.items())))
     if k in _rows_memo:
         return _rows_memo[k]
@@ -216,44 +218,133 @@ def month_range(y, m):
     return dt.date(y, m, 1), dt.date(y, m, calendar.monthrange(y, m)[1])
 
 
-# ----- 돼지 -----
-_memo = {}
+# ===== 돼지: auct/pigPriceDetail (거래대금·거래중량으로 KAPE 방식 kg 가중평균) =====
+PC = {"ver": PIG_VER, "c": {}}          # 확정된 과거 기간 조회 결과 캐시(data/pig_cache.json)
+_dm = {}
+_psmemo = {}
+SUSPECT = {"all_lt_jeju": False}
+
+
+def pc_load():
+    global PC
+    PC = load(DATA / "pig_cache.json", {})
+    if PC.get("ver") != PIG_VER or not isinstance(PC.get("c"), dict):
+        PC = {"ver": PIG_VER, "c": {}}
+
+
+def pc_save():
+    cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
+    keep = {}
+    for k, v in PC["c"].items():
+        s, e = k.split("|")[:2]
+        if s == e and e < cut:          # 오래된 하루짜리 항목만 정리(평년 계산용 월 단위 항목은 유지)
+            continue
+        keep[k] = v
+    PC["c"] = keep
+    json.dump(PC, open(DATA / "pig_cache.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+
+
+def pig_comp(start, end, mkt):
+    """기간(start~end)의 돼지 경락 합계. mkt: all(전체 도매시장) / jeju / bk.
+    반환: {등급명: [거래대금(원), 거래중량(kg), 경락두수]}"""
+    b = CFG["pig_detail"]
+    sk = "".join(b["skins"])
+    mk = (start, end, mkt)
+    if mk in _dm:
+        return _dm[mk]
+    ck = f"{start.isoformat()}|{end.isoformat()}|{mkt}|{sk}"
+    final = end <= TODAY - dt.timedelta(days=10)       # 10일 이상 지난 기간은 값이 확정된 것으로 보고 캐시
+    if final and ck in PC["c"]:
+        _dm[mk] = PC["c"][ck]
+        return _dm[mk]
+    if mkt == "all":
+        codes = b["markets"] if b.get("all_mode") == "sum_markets" else [None]
+    else:
+        codes = [b[mkt]]
+    grades = {}
+    for code in codes:
+        for skin in b["skins"]:
+            for sex in b["sex"]:
+                params = dict(startYmd=start.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"), skinYn=skin, sexCd=sex)
+                if code:
+                    params["abattCd"] = code
+                try:
+                    items, _ = ekape(b["op"], **params)
+                except RuntimeError as e:
+                    if is_nodata(e):
+                        continue
+                    raise
+                for r in items:
+                    g = r.get("gradeNm", "").strip()
+                    if not g or g in AGG_NAMES:
+                        continue
+                    amt, w, n = num(r.get("sumAuctAmt")), num(r.get("sumWeight")), num(r.get("auctCnt")) or 0
+                    if not amt or not w or w <= 0:
+                        continue
+                    GRADE_NAMES_SEEN["pig"].add(g)
+                    x = grades.setdefault(g, [0.0, 0.0, 0.0])
+                    x[0] += amt; x[1] += w; x[2] += n
+    _dm[mk] = grades
+    if final:
+        PC["c"][ck] = grades
+    return grades
+
+
+def _price(rows, skip_out=True):
+    amt = w = n = 0.0
+    for g, (a, ww, nn) in rows.items():
+        if skip_out and is_out(g):
+            continue
+        amt += a; w += ww; n += nn
+    return (amt / w, n) if w > 0 and n > 0 else None
+
+
+class PigStats:
+    """get('nat'|'jeju'|'bk'|'total') -> (kg 가중평균 가격, 두수) | None,  ['grades'] -> 등급별 목록. 필요한 조회만 지연 실행."""
+
+    def __init__(self, s, e):
+        self.s, self.e, self._c = s, e, {}
+
+    def get(self, key):
+        if key not in self._c:
+            self._c[key] = self._calc(key)
+        return self._c[key]
+
+    __getitem__ = get
+
+    def _calc(self, key):
+        s, e = self.s, self.e
+        if key == "jeju":
+            return _price(pig_comp(s, e, "jeju"))
+        if key == "bk":
+            return _price(pig_comp(s, e, "bk"))
+        if key == "total":                      # 전체 시장(등외 포함): 집계 완료 여부 판단용
+            return _price(pig_comp(s, e, "all"), skip_out=False)
+        if key == "nat":                        # 전국(제주 제외, 등외 제외) = 전체 − 제주
+            a, j = pig_comp(s, e, "all"), pig_comp(s, e, "jeju")
+            diff = {}
+            for g, (amt, w, n) in a.items():
+                ja = j.get(g, [0, 0, 0])
+                if ja[1] > w + 1e-6:
+                    SUSPECT["all_lt_jeju"] = True
+                diff[g] = [amt - ja[0], w - ja[1], n - ja[2]]
+            return _price(diff)
+        if key == "grades":
+            out = []
+            for g, (amt, w, n) in pig_comp(s, e, "all").items():
+                if w > 0 and n > 0:
+                    out.append({"name": grade_label(g), "price": round(amt / w), "cnt": int(n)})
+            order = {"1+등급": 0, "1등급": 1, "2등급": 2, "등외": 9}
+            out.sort(key=lambda x: order.get(x["name"], 5))
+            return out
+        return None
 
 
 def pig_stats(start, end):
-    """탕박 돼지 경락 통계. {"nat":(가격,두수)|None, "jeju":.., "bk":.., "grades":[...]}"""
     k = (start, end)
-    if k in _memo:
-        return _memo[k]
-    b = CFG["pig_grade"]
-    rows = grade_rows(b["op"], start, end, b["sex"], {"skinYn": b["skin"], "egradeExceptYn": "Y"})
-    acc = {c: [] for c in b["cols"] if c != "all"}
-    grades = {}
-    for r in rows:
-        g = r.get(b["grade_field"], "").strip()
-        if g in AGG_NAMES:
-            continue
-        GRADE_NAMES_SEEN["pig"].add(g)
-        out = is_out(g)
-        for c, (pf, cf) in b["cols"].items():
-            p, n = num(r.get(pf)), num(r.get(cf)) or 0
-            if not p or n <= 0:
-                continue
-            if c == "all":
-                grades.setdefault(grade_label(g), []).append((p, n))
-            elif not out:           # 등외 제외
-                acc[c].append((p, n))
-    res = {c: _wavg(v) for c, v in acc.items()}
-    gl = []
-    for g, pairs in grades.items():
-        w = _wavg(pairs)
-        if w:
-            gl.append({"name": g, "price": round(w[0]), "cnt": int(w[1])})
-    order = {"1+등급": 0, "1등급": 1, "2등급": 2, "등외": 9}
-    gl.sort(key=lambda x: order.get(x["name"], 5))
-    res["grades"] = gl
-    _memo[k] = res
-    return res
+    if k not in _psmemo:
+        _psmemo[k] = PigStats(start, end)
+    return _psmemo[k]
 
 
 def _count(rows, cf, gf):
@@ -261,11 +352,36 @@ def _count(rows, cf, gf):
 
 
 def pig_volume(start, end):
-    """도매시장 경락두수(전체=탕박+박피, 탕박). 등급별 두수 합."""
+    """도매시장 경락두수(전체=탕박+박피, 탕박). pigGrade API 의 등급별 두수 합."""
     b = CFG["pig_grade"]; cf = b["cols"]["all"][1]; gf = b["grade_field"]
     tb = _count(grade_rows(b["op"], start, end, b["sex"], {"skinYn": "Y", "egradeExceptYn": "Y"}), cf, gf)
     pk = _count(grade_rows(b["op"], start, end, b["sex"], {"skinYn": "N", "egradeExceptYn": "Y"}), cf, gf)
     return {"total": tb + pk, "tb": tb}
+
+
+def pig_check(d):
+    """점검: (1) 제주·부경 포함 여부, (2) 전체 시장 조회(abattCd 생략) 두수가 pigGrade API 합계와 맞는지."""
+    a, j, k = pig_comp(d, d, "all"), pig_comp(d, d, "jeju"), pig_comp(d, d, "bk")
+    cnt = lambda c: int(sum(v[2] for v in c.values()))
+    ca, cj, ck = cnt(a), cnt(j), cnt(k)
+    msg = f"{d.isoformat()} 전체시장 {ca:,}두(등외 포함), 제주 {cj:,}두, 부경축공 {ck:,}두"
+    bad = ca <= 0 or ca < cj or ca < ck or SUSPECT["all_lt_jeju"]
+    skins = CFG["pig_detail"]["skins"]
+    if len(skins) == 1:
+        try:
+            gb = CFG["pig_grade"]; gf = gb["grade_field"]
+            rows = grade_rows(gb["op"], d, d, gb["sex"], {"skinYn": skins[0], "egradeExceptYn": "Y"})
+            ref = sum((num(r.get(gb["cols"]["all"][1])) or 0) for r in rows
+                      if r.get(gf, "").strip() not in AGG_NAMES and not is_out(r.get(gf, "")))
+            mine = sum(v[2] for g, v in a.items() if not is_out(g))
+            msg += f" · 비교: 상세API {mine:,.0f}두 / pigGrade {ref:,.0f}두"
+            if ref > 0 and abs(mine - ref) / ref > 0.03:
+                bad = True
+        except Exception as e:
+            msg += f" · pigGrade 비교 실패({e})"
+    if bad:
+        msg += " → 경고: 전체 시장 조회가 맞지 않는 것으로 보임. config.json 의 pig_detail.all_mode 를 'sum_markets'로 바꿔 보세요"
+    return msg
 
 
 PIG_CARDS = [("nat", "전국(등외, 제주 제외)"), ("jeju", "제주도(등외 제외)"), ("bk", "부경축공(등외 제외)")]
@@ -327,17 +443,18 @@ def complete_day(stats, key, d):
 
 
 # ----- 공용: 현재가 + 4가지 비교 카드 / 주간 두수 -----
-def make_cards(stats, defs):
+def make_cards(stats, defs, ckey=None):
     main = defs[0][0]
+    ckey = ckey or main                      # ckey: 집계 완료 판단에 쓰는 (조회가 가벼운) 항목
     target, diag = None, []
     for back in range(10):
         d = TODAY - dt.timedelta(days=back)
-        v = stats(d, d).get(main)
+        v = stats(d, d).get(ckey)
         if not v:
             continue
-        ok = complete_day(stats, main, d)
+        ok = complete_day(stats, ckey, d)
         diag.append("%s %s두 %s원%s" % (d.isoformat(), f"{int(v[1]):,}", f"{round(v[0]):,}", "" if ok else " (집계중 제외)"))
-        if ok and target is None:
+        if ok and target is None and stats(d, d).get(main):
             target = d
     if not target:
         return {}
@@ -389,10 +506,12 @@ def weekly_volume(vol_fn, defs):
     return {"label": f"{start.month}/{start.day}~{end.month}/{end.day}", "items": items}
 
 
-def update_hist(path, day_fn, need, stats, key):
+def update_hist(path, day_fn, need, stats, key, ver=None):
     """일별 값 이력 누적. 최근 5일은 매번 다시 조회하되 '집계 중'인 날은 저장하지 않고(이미 저장된 불완전 값은 삭제),
-    호출 상한(HIST_CAP)까지 최근일부터 채우고 남은 과거는 다음 실행에서 이어서 채움."""
+    호출 상한(HIST_CAP)까지 최근일부터 채우고 남은 과거는 다음 실행에서 이어서 채움. ver 가 다르면 이전 이력은 버림."""
     H = load(path, {"rows": {}, "empty": []})
+    if ver is not None and H.get("ver") != ver:
+        H = {"rows": {}, "empty": []}
     rows, empty = H.get("rows", {}), set(H.get("empty", []))
     d, start, stopped, c0 = TODAY, TODAY - dt.timedelta(days=BACKFILL), None, CALLS
     while d >= start:
@@ -416,13 +535,16 @@ def update_hist(path, day_fn, need, stats, key):
         d -= dt.timedelta(days=1)
     cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
     rows = {k: v for k, v in rows.items() if k >= cut}
-    json.dump({"rows": rows, "empty": sorted(x for x in empty if x >= cut)}, open(path, "w", encoding="utf-8"), ensure_ascii=False)
+    out = {"rows": rows, "empty": sorted(x for x in empty if x >= cut)}
+    if ver is not None:
+        out["ver"] = ver
+    json.dump(out, open(path, "w", encoding="utf-8"), ensure_ascii=False)
     return rows, stopped
 
 
 def pig_day(d):
-    s = pig_stats(d, d)
-    return round(s["nat"][0]) if s.get("nat") else None
+    s = pig_stats(d, d).get("nat")
+    return round(s[0]) if s else None
 
 
 def cattle_day(d):
@@ -632,7 +754,6 @@ def fetch_outbreaks():
         recs.append({"date": d, "disease": canon(r.get("LKNTS_NM", "")), "raw": r.get("LKNTS_NM", ""), "species": r.get("LVSTCKSPC_NM", ""),
                      "sido": sido_of(addr), "sigungu": " ".join(parts[:2]) if parts else "", "cnt": int(num(r.get("OCCRRNC_LVSTCKCNT")) or 0)})
     recs.sort(key=lambda x: x["date"], reverse=True)
-    t = TODAY.isoformat()
     d30, d90, d365 = [(TODAY - dt.timedelta(days=n)).isoformat() for n in (30, 90, 365)]
     monthly, sido, last_seen, counts, recent_by = {}, {}, {}, {}, {}
     for c, _ in CORE:
@@ -701,6 +822,7 @@ def main():
     hist = load(DATA / "history.json", {})
     real = set(hist.get("_real", []))
     status = {}
+    pc_load()
 
     # 가금 설정 버전이 바뀌면(필터·단위 수정 등) 이전 가금 이력은 오염됐을 수 있으므로 비우고 다시 수집
     pv = int(CFG.get("poultry_version", 1))
@@ -758,7 +880,7 @@ def main():
         # --- 돼지: 경락가격 카드 + 등급별 + 이력 + 주간 두수 + 권역 ---
         target = None
         try:
-            pc = make_cards(pig_stats, PIG_CARDS)
+            pc = make_cards(pig_stats, PIG_CARDS, "total")
             if not pc:
                 status["pig_cards"] = "최근 10일 데이터 없음 - 이전 값 유지"
             else:
@@ -767,10 +889,11 @@ def main():
                 out["pig"]["grades"] = pc["cur"]["grades"]; out["pig"]["grade_date"] = pc["date"]
                 status["pig_cards"] = "ok(" + pc["date"] + ")"
                 status["pig_days"] = pc["diag"]
+                status["pig_check"] = pig_check(target)
         except Exception as e:
             status["pig_cards"] = f"ERROR {e}"
         try:
-            rows, stopped = update_hist(DATA / "pig_nat.json", pig_day, 3, pig_stats, "nat")
+            rows, stopped = update_hist(DATA / "pig_nat.json", pig_day, 6, pig_stats, "total", ver=PIG_VER)
             if rows:
                 out["pig"]["trend"] = {"nat": {"label": "전국(등외·제주 제외)", "series": sorted(rows.items())}}
                 out["pig"].pop("nat_series", None)
@@ -827,6 +950,10 @@ def main():
             status["cattle_region"] = f"ERROR {e}"
         status["grade_names_seen"] = {k: sorted(v) for k, v in GRADE_NAMES_SEEN.items()}
         status["api_calls"] = CALLS
+        try:
+            pc_save()
+        except Exception as e:
+            status["pig_cache"] = f"ERROR {e}"
     else:
         status["pig_cards"] = "skip(DATA_GO_KR_KEY 없음)"
 
