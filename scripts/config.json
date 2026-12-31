@@ -1,0 +1,29 @@
+{
+  "_설명": "축산물품질평가원 API는 공공데이터포털 '활용가이드(docx)'에서 요청 주소(url)와 응답 필드명을 복사해 채우세요. 비워두면 해당 항목은 건너뛰고 기존(샘플) 데이터를 유지합니다.",
+  "pig_daily": {
+    "url": "",
+    "params": {"startYmd": "{start}", "endYmd": "{end}"},
+    "date_field": "",
+    "price_field": ""
+  },
+  "pig_grade": {
+    "url": "",
+    "params": {"startYmd": "{end}", "endYmd": "{end}"},
+    "grade_field": "",
+    "price_field": "",
+    "count_field": ""
+  },
+  "pig_region": {
+    "url": "",
+    "params": {"startYmd": "{end}", "endYmd": "{end}"},
+    "region_field": "",
+    "price_field": ""
+  },
+  "news_queries": {
+    "ASF 국내": "아프리카돼지열병",
+    "ASF 해외": "African swine fever",
+    "구제역": "구제역",
+    "PED": "돼지유행성설사병 OR PED 양돈",
+    "PRRS": "PRRS 양돈 OR 돼지생식기호흡기증후군"
+  }
+}
