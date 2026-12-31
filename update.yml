@@ -1,0 +1,31 @@
+name: Update data
+on:
+  schedule:
+    - cron: "30 22 * * *"   # 매일 07:30 KST (미국 전일 종가 반영)
+    - cron: "30 9 * * *"    # 매일 18:30 KST (당일 경락가격 반영)
+  workflow_dispatch:
+    inputs:
+      backfill_days:
+        description: "과거 데이터 채우기 일수 (최초 1회 365 등)"
+        default: "30"
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Fetch data
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          ECOS_KEY: ${{ secrets.ECOS_KEY }}
+          BACKFILL_DAYS: ${{ github.event.inputs.backfill_days || '30' }}
+        run: python scripts/fetch_data.py
+      - name: Commit
+        run: |
+          git config user.name "data-bot"
+          git config user.email "data-bot@users.noreply.github.com"
+          git add data
+          git diff --staged --quiet || (git commit -m "data: update" && git push)
