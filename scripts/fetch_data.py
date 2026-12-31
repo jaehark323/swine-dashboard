@@ -46,16 +46,45 @@ def fetch_fx():
     rows = json.loads(get(url))["StatisticSearch"]["row"]
     return {f"{r['TIME'][:4]}-{r['TIME'][4:6]}-{r['TIME'][6:]}": num(r["DATA_VALUE"]) for r in rows if num(r["DATA_VALUE"])}
 
-# ---------- CBOT 종가 (비공식 무료 소스: Stooq CSV) ----------
+# ---------- CBOT 종가 (비공식 무료 소스: Yahoo Finance 우선, 실패 시 Stooq) ----------
+YAHOO = {"corn": "ZC=F", "wheat": "ZW=F", "soymeal": "ZM=F"}
 STOOQ = {"corn": "zc.f", "wheat": "zw.f", "soymeal": "zm.f"}
-def fetch_stooq(sym):
-    txt = get(f"https://stooq.com/q/d/l/?s={sym}&i=d").decode("utf-8", "ignore")
+
+def fetch_yahoo(sym):
+    rng = "2y" if BACKFILL > 120 else "6mo"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range={rng}&interval=1d"
+    j = json.loads(get(url))
+    res = j["chart"]["result"][0]
+    off = res.get("meta", {}).get("gmtoffset", 0) or 0
+    closes = res["indicators"]["quote"][0]["close"]
     out = {}
-    for r in csv.DictReader(io.StringIO(txt)):
+    for t, c in zip(res.get("timestamp", []), closes):
+        if c:
+            out[dt.datetime.fromtimestamp(t + off, dt.timezone.utc).strftime("%Y-%m-%d")] = round(float(c), 2)
+    return out
+
+def fetch_stooq(sym):
+    raw = get(f"https://stooq.com/q/d/l/?s={sym}&i=d").decode("utf-8", "ignore")
+    out = {}
+    for r in csv.DictReader(io.StringIO(raw)):
         v = num(r.get("Close"))
         if v and r.get("Date"):
             out[r["Date"]] = v
+    if not out:
+        raise RuntimeError("Stooq 응답에 데이터 없음: " + raw[:120].replace("\n", " "))
     return out
+
+def fetch_cbot(key):
+    errs = []
+    for name, fn, sym in (("Yahoo", fetch_yahoo, YAHOO[key]), ("Stooq", fetch_stooq, STOOQ[key])):
+        try:
+            r = fn(sym)
+            if r:
+                return r
+            errs.append(name + ": 빈 응답")
+        except Exception as e:
+            errs.append(f"{name}: {e}")
+    raise RuntimeError(" | ".join(errs))
 
 # ---------- 축산물품질평가원 (공공데이터포털) ----------
 def _key():
@@ -190,7 +219,7 @@ def main():
             real.add(key)
         hist.setdefault(key, {}).update(new)
 
-    jobs = {"pig": fetch_pig_daily, "fx": fetch_fx, **{k: (lambda s=s: fetch_stooq(s)) for k, s in STOOQ.items()}}
+    jobs = {"pig": fetch_pig_daily, "fx": fetch_fx, **{k: (lambda k=k: fetch_cbot(k)) for k in YAHOO}}
     for key, fn in jobs.items():
         try:
             r = fn(); merge(key, r)
@@ -240,7 +269,7 @@ def main():
         out["fx"] = {"series": ser("fx")}
     else:
         sample.append("환율")
-    if not all(k in real for k in STOOQ):
+    if not all(k in real for k in YAHOO):
         sample.append("CBOT")
     for k, lbl, unit in (("corn", "옥수수", "¢/bu"), ("wheat", "소맥", "¢/bu"), ("soymeal", "대두박", "$/st")):
         if k in real:
