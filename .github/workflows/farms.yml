@@ -1,0 +1,24 @@
+name: Update farms
+on:
+  schedule:
+    - cron: "0 21 1 * *"   # 매월 2일 06:00 KST
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  farms:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Fetch farms
+        env:
+          MAFRA_API_KEY: ${{ secrets.MAFRA_API_KEY }}
+        run: python scripts/fetch_farms.py
+      - name: Commit
+        run: |
+          git config user.name "data-bot"
+          git config user.email "data-bot@users.noreply.github.com"
+          git add data
+          git diff --staged --quiet || (git commit -m "data: farms" && git pull --rebase && git push)
