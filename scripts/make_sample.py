@@ -1,13 +1,12 @@
-"""샘플 데이터 생성 (화면 확인용). 실제 데이터 수집이 시작되면 fetch_data.py 가 덮어씁니다."""
+"""샘플 데이터 생성 (화면 확인용). 실제 수집이 시작되면 fetch_data.py 가 덮어씁니다."""
 import json, random, datetime as dt, math
 from pathlib import Path
 random.seed(7)
 D = Path(__file__).resolve().parent.parent / "data"
 end = dt.date.today(); start = end - dt.timedelta(days=800)
 
-def walk(base, vol, seas=0, minv=None):
-    out=[]; v=base
-    d=start
+def walk(base, vol, seas=0):
+    out=[]; v=base; d=start
     while d<=end:
         if d.weekday()<5:
             v += random.gauss(0, vol) + seas*math.sin((d.timetuple().tm_yday-120)/365*2*math.pi)*0.1
@@ -16,14 +15,12 @@ def walk(base, vol, seas=0, minv=None):
     return out
 
 pig=walk(5300,45,40)
-hist={"pig":dict(pig),"fx":dict(walk(1380,4)),"corn":dict(walk(445,2.5)),"wheat":dict(walk(560,4)),"soymeal":dict(walk(310,2))}
-hist["_real"]=[]
+hist={"pig":dict(pig),"fx":dict(walk(1380,4)),"corn":dict(walk(445,2.5)),"wheat":dict(walk(560,4)),"soymeal":dict(walk(310,2)),"_real":[]}
 json.dump(hist,open(D/"history.json","w"),ensure_ascii=False)
-
 grades=[["1+등급",5990,1830],["1등급",5870,5240],["2등급",5410,2650],["등외",4630,410]]
 data={"sample_sections":["돈가","등급별/권역별","환율","CBOT","뉴스"],"updated":dt.datetime.now().isoformat(timespec="minutes"),
- "pig":{"series":pig[-800:],"grades":[{"name":g[0],"price":g[1],"cnt":g[2]} for g in grades],"grade_date":end.isoformat(),
-        "regions":[{"name":n,"price":p} for n,p in [["수도권",5880],["충청",5860],["호남",5840],["영남",5830],["제주",5990]]]},
+ "pig":{"series":pig,"grades":[{"name":g[0],"price":g[1],"cnt":g[2]} for g in grades],"grade_date":end.isoformat(),
+        "regions":[{"name":n,"price":p,"cnt":c} for n,p,c in [["수도권",5880,1900],["중부권",5860,700],["호남권",5840,500],["영남권",5830,3100],["제주",5990,160]]]},
  "fx":{"series":list(hist["fx"].items())},
  "cbot":{"corn":{"label":"옥수수","unit":"¢/bu","series":list(hist["corn"].items())},
          "wheat":{"label":"소맥","unit":"¢/bu","series":list(hist["wheat"].items())},

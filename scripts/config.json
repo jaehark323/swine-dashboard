@@ -1,23 +1,30 @@
 {
-  "_설명": "축산물품질평가원 API는 공공데이터포털 '활용가이드(docx)'에서 요청 주소(url)와 응답 필드명을 복사해 채우세요. 비워두면 해당 항목은 건너뛰고 기존(샘플) 데이터를 유지합니다.",
+  "_설명": "축산물품질평가원 '축산물등급판정정보' 활용가이드(2026-01-21) 기준으로 채운 값입니다.",
+  "ekape_base": "http://data.ekape.or.kr/openapi-data/service/user/grade",
   "pig_daily": {
-    "url": "",
-    "params": {"startYmd": "{start}", "endYmd": "{end}"},
-    "date_field": "",
-    "price_field": ""
+    "_설명": "돈육대표가격 (auct/pigRepresentativePrice): 일자별. 응답 필드 sumYmd(집계일), sableGubn(구분), costAmt(돈육지수)",
+    "op": "auct/pigRepresentativePrice",
+    "date_field": "sumYmd",
+    "label_field": "sableGubn",
+    "price_field": "costAmt",
+    "label_priority": ["대표가격", "전체"],
+    "chunk_days": 31
   },
   "pig_grade": {
-    "url": "",
-    "params": {"startYmd": "{end}", "endYmd": "{end}"},
-    "grade_field": "",
-    "price_field": "",
-    "count_field": ""
+    "_설명": "돼지도체 등급별 경락가격 (auct/pigGrade): 탕박/박피 x 성별(암/수/거세)을 모두 조회해 두수 가중평균. 가격=CTotAmt, 두수=CTotCnt",
+    "op": "auct/pigGrade",
+    "skin": ["Y", "N"],
+    "sex": ["025001", "025002", "025003"],
+    "price_field": "CTotAmt",
+    "count_field": "CTotCnt",
+    "grade_field": "gradeNm"
   },
   "pig_region": {
-    "url": "",
-    "params": {"startYmd": "{end}", "endYmd": "{end}"},
-    "region_field": "",
-    "price_field": ""
+    "_설명": "돼지 권역별 경락가격 (auct/pigApperence): 권역명=localNm, 가격=auctAmt, 두수=auctCnt (탕박/박피 두수 가중평균)",
+    "op": "auct/pigApperence",
+    "region_field": "localNm",
+    "price_field": "auctAmt",
+    "count_field": "auctCnt"
   },
   "news_queries": {
     "ASF 국내": "아프리카돼지열병",

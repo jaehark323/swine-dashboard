@@ -2,7 +2,7 @@
  - 키는 환경변수(GitHub Secrets)로만 받습니다:  DATA_GO_KR_KEY, ECOS_KEY
  - 어떤 소스가 실패해도 나머지는 계속 진행하고, 실패한 항목은 이전 값을 유지합니다.
 """
-import os, sys, json, csv, io, datetime as dt, urllib.request, urllib.parse
+import os, json, csv, io, datetime as dt, urllib.request, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from email.utils import parsedate_to_datetime
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 CFG = json.load(open(ROOT / "scripts" / "config.json", encoding="utf-8"))
 TODAY = dt.date.today()
-BACKFILL = int(os.environ.get("BACKFILL_DAYS", "30"))   # 최초 실행 시 환경변수로 늘려서 과거 데이터를 채울 수 있음
+BACKFILL = int(os.environ.get("BACKFILL_DAYS", "30") or 30)   # 최초 1회 365 등으로 과거 데이터 채우기
 KEEP_DAYS = 800
 
 def get(url, timeout=40):
@@ -31,13 +31,17 @@ def num(x):
     except Exception:
         return None
 
+def norm_date(s):
+    s = s.replace("-", "").replace(".", "").replace("/", "")[:8]
+    return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+
 # ---------- 한국은행 ECOS: 원/달러 ----------
 def fetch_fx():
-    key = os.environ.get("ECOS_KEY")
+    key = os.environ.get("ECOS_KEY", "").strip()
     if not key:
         return None
     s = (TODAY - dt.timedelta(days=BACKFILL)).strftime("%Y%m%d"); e = TODAY.strftime("%Y%m%d")
-    # 통계표 731Y001, 항목 0000001 (원/달러) - 통계표/항목 코드는 ECOS 통계검색에서 확인하세요.
+    # 통계표 731Y001, 항목 0000001 (원/달러) - 코드는 ECOS 통계검색에서 확인하세요.
     url = f"https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/1000/731Y001/D/{s}/{e}/0000001"
     rows = json.loads(get(url))["StatisticSearch"]["row"]
     return {f"{r['TIME'][:4]}-{r['TIME'][4:6]}-{r['TIME'][6:]}": num(r["DATA_VALUE"]) for r in rows if num(r["DATA_VALUE"])}
@@ -54,46 +58,111 @@ def fetch_stooq(sym):
     return out
 
 # ---------- 축산물품질평가원 (공공데이터포털) ----------
-def xml_items(raw):
-    root = ET.fromstring(raw)
+def _key():
+    k = os.environ.get("DATA_GO_KR_KEY", "").strip()
+    return urllib.parse.quote(urllib.parse.unquote(k), safe="") if k else None   # Encoding/Decoding 키 모두 허용
+
+def ekape(op, **params):
+    """API 호출 -> (items(list of dict), totalCount)."""
+    q = "serviceKey=" + _key() + "".join("&%s=%s" % (a, urllib.parse.quote(str(b))) for a, b in params.items())
+    raw = get(CFG["ekape_base"] + "/" + op + "?" + q)
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise RuntimeError("XML 아님: " + raw[:200].decode("utf-8", "ignore"))
+    if root.tag != "response":   # 공공데이터포털 공통 오류 형식
+        raise RuntimeError("API 오류: " + " ".join(t.strip() for t in root.itertext() if t.strip())[:200])
     code = root.findtext(".//resultCode")
-    if code not in (None, "00"):
-        raise RuntimeError("API resultCode=" + str(code) + " " + str(root.findtext(".//resultMsg")))
-    return [{c.tag: (c.text or "").strip() for c in it} for it in root.iter("item")]
-
-def call_ekape(block):
-    key = os.environ.get("DATA_GO_KR_KEY")
-    if not key or not block.get("url"):
-        return None
-    start = (TODAY - dt.timedelta(days=BACKFILL)).strftime("%Y%m%d"); end = TODAY.strftime("%Y%m%d")
-    params = {k: v.format(start=start, end=end) for k, v in block["params"].items()}
-    params["serviceKey"] = key
-    q = urllib.parse.urlencode(params, quote_via=urllib.parse.quote, safe="%")   # 키가 이미 URL-encode 된 값이면 % 유지
-    return xml_items(get(block["url"] + "?" + q))
-
-def norm_date(s):
-    s = s.replace("-", "").replace(".", "").replace("/", "")[:8]
-    return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if code not in (None, "00", "0000"):
+        raise RuntimeError("resultCode=%s %s" % (code, root.findtext(".//resultMsg")))
+    items = [{c.tag: (c.text or "").strip() for c in it} for it in root.iter("item")]
+    total = num(root.findtext(".//totalCount"))
+    return items, int(total) if total is not None else len(items)
 
 def fetch_pig_daily():
-    b = CFG["pig_daily"]; items = call_ekape(b)
-    if items is None:
+    """돈육대표가격: 기간을 chunk_days 단위로 나눠 조회(페이지 반복)."""
+    b = CFG["pig_daily"]
+    if not _key():
         return None
-    return {norm_date(i[b["date_field"]]): num(i[b["price_field"]]) for i in items if num(i.get(b["price_field"]))}
-
-def fetch_pig_table(name, label_key):
-    b = CFG[name]; items = call_ekape(b)
-    if items is None:
-        return None
-    out = []
-    for i in items:
-        p = num(i.get(b["price_field"]))
-        if p:
-            row = {"name": i.get(b[label_key], ""), "price": p}
-            if b.get("count_field"):
-                row["cnt"] = int(num(i.get(b["count_field"])) or 0)
-            out.append(row)
+    rows, cur = [], TODAY - dt.timedelta(days=BACKFILL)
+    while cur <= TODAY:
+        end = min(cur + dt.timedelta(days=b["chunk_days"] - 1), TODAY)
+        page = 1
+        while True:
+            items, total = ekape(b["op"], startYmd=cur.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"), numOfRows=1000, pageNo=page)
+            rows += items
+            if page * 1000 >= total or not items:
+                break
+            page += 1
+        cur = end + dt.timedelta(days=1)
+    if not rows:
+        return {}
+    labels = {i.get(b["label_field"], "") for i in rows}
+    pick = next((l for l in b["label_priority"] if l in labels), None)
+    if pick is None:
+        raise RuntimeError("대표가격 구분값을 찾지 못함. 응답 구분값=%s → config.json 의 label_priority 를 수정하세요." % sorted(labels))
+    out = {}
+    for i in rows:
+        v = num(i.get(b["price_field"]))
+        if i.get(b["label_field"]) == pick and v:
+            out[norm_date(i[b["date_field"]])] = v
     return out
+
+def _wavg(pairs):
+    tot = sum(c for _, c in pairs)
+    if tot > 0:
+        return sum(p * c for p, c in pairs) / tot, tot
+    return (sum(p for p, _ in pairs) / len(pairs), 0) if pairs else (None, 0)
+
+def _grade_label(g):
+    return g if "등" in g else (g + "등급")
+
+def fetch_pig_grade(target):
+    """target 일자(데이터 없으면 최대 4일 전까지)의 등급별 경락가/두수 - 탕박·박피, 암·수·거세 두수 가중평균."""
+    b = CFG["pig_grade"]
+    if not _key():
+        return None
+    for back in range(5):
+        d = (target - dt.timedelta(days=back)).strftime("%Y%m%d")
+        acc = {}
+        for skin in b["skin"]:
+            for sex in b["sex"]:
+                items, _ = ekape(b["op"], startYmd=d, endYmd=d, skinYn=skin, sexCd=sex, egradeExceptYn="Y")
+                for i in items:
+                    p, c = num(i.get(b["price_field"])), num(i.get(b["count_field"])) or 0
+                    if p:
+                        acc.setdefault(i.get(b["grade_field"], "?"), []).append((p, c))
+        res = []
+        for g, pairs in acc.items():
+            p, c = _wavg(pairs)
+            if c > 0:
+                res.append({"name": _grade_label(g), "price": round(p), "cnt": int(c)})
+        if res:
+            order = {"1+등급": 0, "1등급": 1, "2등급": 2, "등외": 9}
+            res.sort(key=lambda x: order.get(x["name"], 5))
+            return {"date": norm_date(d), "grades": res}
+    return {}
+
+def fetch_pig_region(target):
+    b = CFG["pig_region"]
+    if not _key():
+        return None
+    for back in range(5):
+        d = (target - dt.timedelta(days=back)).strftime("%Y%m%d")
+        items, _ = ekape(b["op"], baseYmd=d)
+        acc = {}
+        for i in items:
+            p, c = num(i.get(b["price_field"])), num(i.get(b["count_field"])) or 0
+            if p:
+                acc.setdefault(i.get(b["region_field"], "?"), []).append((p, c))
+        res = []
+        for r, v in acc.items():
+            p, c = _wavg(v)
+            if c > 0:
+                res.append({"name": r, "price": round(p), "cnt": int(c)})
+        if res:
+            return res
+    return []
 
 # ---------- 뉴스 (Google News RSS: 제목·링크만) ----------
 def fetch_news(q):
@@ -121,51 +190,57 @@ def main():
             real.add(key)
         hist.setdefault(key, {}).update(new)
 
-    jobs = {
-        "pig": fetch_pig_daily, "fx": fetch_fx,
-        **{k: (lambda s=s: fetch_stooq(s)) for k, s in STOOQ.items()},
-    }
+    jobs = {"pig": fetch_pig_daily, "fx": fetch_fx, **{k: (lambda s=s: fetch_stooq(s)) for k, s in STOOQ.items()}}
     for key, fn in jobs.items():
         try:
-            r = fn(); merge(key, r); status[key] = "ok" if r else "skip(설정/키 없음)"
+            r = fn(); merge(key, r)
+            status[key] = "ok(%d일)" % len(r) if r else ("skip(키 없음)" if r is None else "데이터 없음")
         except Exception as e:
             status[key] = f"ERROR {e}"
 
+    cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
     for k in list(hist):
-        if k.startswith("_"):
-            continue
-        cut = (TODAY - dt.timedelta(days=KEEP_DAYS)).isoformat()
-        hist[k] = {d: v for d, v in hist[k].items() if d >= cut}
+        if not k.startswith("_"):
+            hist[k] = {d: v for d, v in hist[k].items() if d >= cut}
     hist["_real"] = sorted(real)
     json.dump(hist, open(DATA / "history.json", "w", encoding="utf-8"), ensure_ascii=False)
 
     ser = lambda k: sorted(hist.get(k, {}).items())
     out = old if old else {}
     sample = []
+    out.setdefault("pig", {})
     if "pig" in real:
-        out.setdefault("pig", {})["series"] = ser("pig")
+        out["pig"]["series"] = ser("pig")
     else:
         sample.append("돈가")
-    for name, key, label in (("pig_grade", "grades", "grade_field"), ("pig_region", "regions", "region_field")):
+
+    target = dt.date.fromisoformat(max(hist["pig"])) if "pig" in real and hist.get("pig") else TODAY
+    for name, fn, key in (("pig_grade", fetch_pig_grade, "grades"), ("pig_region", fetch_pig_region, "regions")):
         try:
-            t = fetch_pig_table(name, label)
-            status[name] = "ok" if t else "skip(설정/키 없음)"
-            if t:
-                out.setdefault("pig", {})[key] = t
+            t = fn(target)
+            if t is None:
+                status[name] = "skip(키 없음)"
+            elif not t:
+                status[name] = "데이터 없음 - 이전 값 유지"
+            else:
+                status[name] = "ok"
                 if key == "grades":
-                    out["pig"]["grade_date"] = TODAY.isoformat()
-                out["pig"].setdefault("_real", []).append(key)
+                    out["pig"]["grades"] = t["grades"]; out["pig"]["grade_date"] = t["date"]
+                else:
+                    out["pig"]["regions"] = t
+                r = out["pig"].setdefault("_real", [])
+                if key not in r:
+                    r.append(key)
         except Exception as e:
             status[name] = f"ERROR {e}"
-    if "grades" not in out.get("pig", {}).get("_real", []) and "regions" not in out.get("pig", {}).get("_real", []):
+    if not out["pig"].get("_real"):
         sample.append("등급별/권역별")
+
     if "fx" in real:
         out["fx"] = {"series": ser("fx")}
     else:
         sample.append("환율")
-    if all(k in real for k in STOOQ):
-        pass
-    else:
+    if not all(k in real for k in STOOQ):
         sample.append("CBOT")
     for k, lbl, unit in (("corn", "옥수수", "¢/bu"), ("wheat", "소맥", "¢/bu"), ("soymeal", "대두박", "$/st")):
         if k in real:
@@ -179,8 +254,6 @@ def main():
             status["news:" + name] = f"ERROR {e}"
     if news:
         out["news"] = {**out.get("news", {}), **news}
-        for k in news:
-            pass
     else:
         sample.append("뉴스")
 
