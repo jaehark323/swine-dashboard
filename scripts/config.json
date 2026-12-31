@@ -90,6 +90,77 @@
     "price_field": "auctAmt",
     "count_field": "auctCnt"
   },
-  "poultry": [],
+"poultry": [
+  {
+    "key": "broiler_live_big",
+    "label": "생계유통(대)",
+    "unit": "원/kg",
+    "op": "poultry/chickenSanji",
+    "params": {"type": "1"},
+    "date_field": "modYmd",
+    "value_field": "big",
+    "filter": {}
+  },
+  {
+    "key": "broiler_consign_medium",
+    "label": "위탁생계(중)",
+    "unit": "원/kg",
+    "op": "poultry/chickenSanji",
+    "params": {"type": "2"},
+    "date_field": "modYmd",
+    "value_field": "medium",
+    "filter": {}
+  },
+  {
+    "key": "broiler_wholesale_avg",
+    "label": "육계 도매(전체)",
+    "unit": "원/kg",
+    "op": "poultry/chickenDomae",
+    "params": {},
+    "date_field": "modYmd",
+    "value_field": "avg",
+    "filter": {"typeName": "도체"}
+  },
+  {
+    "key": "broiler_wholesale_agency",
+    "label": "육계 도매(대리점)",
+    "unit": "원/kg",
+    "op": "poultry/chickenDomae",
+    "params": {},
+    "date_field": "modYmd",
+    "value_field": "agency",
+    "filter": {"typeName": "도체"}
+  },
+  {
+    "key": "egg_farm_xl",
+    "label": "계란 산지(XL)",
+    "unit": "원/30개",
+    "op": "poultry/egg",
+    "params": {"type": "1"},
+    "date_field": "modYmd",
+    "value_field": "verybig",
+    "filter": {}
+  },
+  {
+    "key": "egg_wholesale_xl",
+    "label": "계란 도매(XL)",
+    "unit": "원/30개",
+    "op": "poultry/egg",
+    "params": {"type": "2"},
+    "date_field": "modYmd",
+    "value_field": "verybig",
+    "filter": {}
+  },
+  {
+    "key": "egg_wholesale_l",
+    "label": "계란 도매(L)",
+    "unit": "원/30개",
+    "op": "poultry/egg",
+    "params": {"type": "2"},
+    "date_field": "modYmd",
+    "value_field": "special",
+    "filter": {}
+  }
+],
   "_poultry_설명": "육계·계란 등: 가금산물 일일거래가격정보 API 활용신청 후 가이드의 오퍼레이션 주소(op)와 응답 필드명을 채우세요. 예) {\"key\":\"broiler_farm\",\"label\":\"육계 산지\",\"unit\":\"원/kg\",\"op\":\"poultry/chickenSanji\",\"params\":{},\"date_field\":\"\",\"value_field\":\"\",\"filter\":{}}"
 }
