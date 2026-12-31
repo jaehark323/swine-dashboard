@@ -82,33 +82,6 @@
     "price_field": "auctAmt",
     "count_field": "auctCnt"
   },
-  "cattle": {
-    "_설명": "한우 경락가격(auct/cattle). 암=025001, 수=025002, 거세=025003. nat=전체, eum=농협음성 (두수 가중평균)",
-    "op": "auct/cattle",
-    "breed": "024001",
-    "defect": "N",
-    "sex": {
-      "cow": "025001",
-      "steer": "025003"
-    },
-    "vol_sexes": [
-      "025001",
-      "025002",
-      "025003",
-      "025004"
-    ],
-    "grade_field": "gradeNm",
-    "cols": {
-      "nat": [
-        "CTotAmt",
-        "CTotCnt"
-      ],
-      "eum": [
-        "c_0513Amt",
-        "c_0513Cnt"
-      ]
-    }
-  },
   "cattle_region": {
     "op": "auct/cattleApperence",
     "region_field": "localNm",
@@ -229,5 +202,25 @@
     "🐄 소 질병": "소 브루셀라 OR 소결핵 OR 한우 질병 발생 방역",
     "🐔 AI 국내": "고병원성 조류인플루엔자",
     "🐔 AI 해외": "avian influenza poultry outbreak"
+  },
+  "cattle_detail": {
+    "_설명": "소도체 경락가격 상세정보(auct/cattlePriceDetail, API 13번). 가격 = 거래대금(sumAuctAmt) ÷ 거래중량(sumWeight). breed 024001=한우. sex: 암=025001, 거세=025003. defect_price N=결함제외가격(카드·추이), defect_vol Y=결함포함(두수). all_code 비우면 도매시장코드(abattCode) 생략=전체 시장. eum=농협음성 코드(0513은 열 이름에서 추정한 값이니 로그의 cattle_check 로 확인). 응답의 gradeType(A/B 등)이 여러 개면 같은 도체가 중복될 수 있어 한 타입만 사용: grade_type 이 비어 있으면 '등외' 행이 있는 쪽을 자동 선택",
+    "op": "auct/cattlePriceDetail",
+    "breed": "024001",
+    "defect_price": "N",
+    "defect_vol": "Y",
+    "sex": {
+      "cow": "025001",
+      "steer": "025003"
+    },
+    "vol_sexes": [
+      "025001",
+      "025002",
+      "025003",
+      "025004"
+    ],
+    "all_code": "",
+    "eum": "0513",
+    "grade_type": ""
   }
 }

@@ -1,7 +1,7 @@
 """매일 실행: 공개 소스에서 데이터를 수집해 data/*.json 을 갱신합니다.
  - 키는 환경변수(GitHub Secrets)로만 받습니다:  DATA_GO_KR_KEY, ECOS_KEY, MAFRA_API_KEY
  - 어떤 소스가 실패해도 나머지는 계속 진행하고, 실패한 항목은 이전 값을 유지합니다.
- - 돼지 경락가격은 KAPE 산출 방식(전체거래대금 ÷ 전체거래중량, kg 가중평균)으로 계산합니다(auct/pigPriceDetail).
+ - 돼지·한우 경락가격은 KAPE 산출 방식(전체거래대금 ÷ 전체거래중량, kg 가중평균)으로 계산합니다(auct/pigPriceDetail, auct/cattlePriceDetail).
 """
 import os, json, csv, io, calendar, statistics, datetime as dt, urllib.request, urllib.parse
 import xml.etree.ElementTree as ET
@@ -387,39 +387,138 @@ def pig_check(d):
 PIG_CARDS = [("nat", "전국(등외, 제주 제외)"), ("jeju", "제주도(등외 제외)"), ("bk", "부경축공(등외 제외)")]
 PIG_VOL = [("total", "전체(탕박+박피)"), ("tb", "탕박")]
 
-# ----- 한우 -----
-_cmemo = {}
+# ===== 한우: auct/cattlePriceDetail (거래대금·거래중량으로 kg 가중평균, 돼지와 같은 방식) =====
+CAT_VER = 2                              # 한우 계산 방식 버전(바뀌면 이전 한우 이력은 버림)
+_cdm = {}
+_csmemo = {}
+
+
+def cattle_comp(start, end, mkt, sex, defect):
+    """기간(start~end)의 한우 경락 합계. mkt: all(전체 도매시장) / eum(농협음성). 반환: {gradeType: {등급명: [거래대금, 거래중량, 두수]}}.
+    같은 도체가 gradeType(예: A=육량, B=육질)별로 한 번씩 나올 수 있어 gradeType 을 구분해 보관합니다."""
+    b = CFG["cattle_detail"]
+    mk = (start, end, mkt, sex, defect)
+    if mk in _cdm:
+        return _cdm[mk]
+    ck = f"{start.isoformat()}|{end.isoformat()}|C-{mkt}-{sex}-{defect}"
+    final = end <= TODAY - dt.timedelta(days=10)
+    if final and ck in PC["c"]:
+        _cdm[mk] = PC["c"][ck]
+        return _cdm[mk]
+    params = dict(startYmd=start.strftime("%Y%m%d"), endYmd=end.strftime("%Y%m%d"), breedCd=b["breed"], sexCd=sex, defectIncludeYn=defect)
+    code = b.get("eum") if mkt == "eum" else b.get("all_code")
+    if code:
+        params["abattCode"] = code          # 한우 상세 API 의 도매시장 변수명은 abattCode (돼지는 abattCd)
+    types = {}
+    try:
+        items, _ = ekape(b["op"], **params)
+    except RuntimeError as e:
+        if not is_nodata(e):
+            raise
+        items = []
+    for r in items:
+        g = r.get("gradeNm", "").strip()
+        if not g or g in AGG_NAMES:
+            continue
+        amt, w, n = num(r.get("sumAuctAmt")), num(r.get("sumWeight")), num(r.get("auctCnt")) or 0
+        if not amt or not w or w <= 0:
+            continue
+        gt = r.get("gradeType", "").strip()
+        GRADE_NAMES_SEEN["cattle"].add(f"{gt}:{g}")
+        x = types.setdefault(gt, {}).setdefault(g, [0.0, 0.0, 0.0])
+        x[0] += amt; x[1] += w; x[2] += n
+    _cdm[mk] = types
+    if final:
+        PC["c"][ck] = types
+    return types
+
+
+def _tot(rows):
+    return sum(v[2] for v in rows.values())
+
+
+def pick_type(types):
+    """사용할 gradeType 선택: config 에 grade_type 이 있으면 그것, 없으면 '등외' 행이 있는 타입(=전체 도체를 포괄) 중 두수가 많은 쪽."""
+    if not types:
+        return None
+    want = CFG["cattle_detail"].get("grade_type", "")
+    if want and want in types:
+        return want
+    pool = [t for t in types if any(is_out(g) for g in types[t])] or list(types)
+    return max(pool, key=lambda t: _tot(types[t]))
+
+
+def cattle_price(types, skip_out=True):
+    t = pick_type(types)
+    if t is None:
+        return None
+    amt = w = n = 0.0
+    for g, (a, ww, nn) in types[t].items():
+        if skip_out and is_out(g):
+            continue
+        amt += a; w += ww; n += nn
+    return (amt / w, n) if w > 0 and n > 0 else None
+
+
+class CattleStats:
+    """get('cow_nat'|'steer_nat'|'steer_eum') -> (kg 가중평균 가격, 두수) | None. 필요한 조회만 지연 실행."""
+
+    def __init__(self, s, e):
+        self.s, self.e, self._c = s, e, {}
+
+    def get(self, key):
+        if key not in self._c:
+            b = CFG["cattle_detail"]
+            sk, m = key.split("_", 1)
+            sex = b["sex"].get(sk)
+            self._c[key] = cattle_price(cattle_comp(self.s, self.e, "eum" if m == "eum" else "all", sex, b["defect_price"])) if sex else None
+        return self._c[key]
+
+    __getitem__ = get
 
 
 def cattle_stats(start, end):
-    """한우 경락(결함·등외 제외) 가격/두수: cow_nat, steer_nat, steer_eum ..."""
     k = (start, end)
-    if k in _cmemo:
-        return _cmemo[k]
-    b = CFG["cattle"]; res = {}
-    for sk, code in b["sex"].items():
-        rows = grade_rows(b["op"], start, end, [code], {"breedCd": b["breed"], "qgradeYn": "N", "defectIncludeYn": b["defect"]})
-        for ck, (pf, cf) in b["cols"].items():
-            pairs = []
-            for r in rows:
-                g = r.get(b["grade_field"], "").strip()
-                if g in AGG_NAMES:
-                    continue
-                GRADE_NAMES_SEEN["cattle"].add(g)
-                p, n = num(r.get(pf)), num(r.get(cf)) or 0
-                if p and n > 0 and not is_out(g):
-                    pairs.append((p, n))
-            res[f"{sk}_{ck}"] = _wavg(pairs)
-    _cmemo[k] = res
-    return res
+    if k not in _csmemo:
+        _csmemo[k] = CattleStats(start, end)
+    return _csmemo[k]
 
 
 def cattle_volume(start, end):
-    b = CFG["cattle"]; cf = b["cols"]["nat"][1]; gf = b["grade_field"]
-    ex = {"breedCd": b["breed"], "qgradeYn": "N", "defectIncludeYn": "Y"}
-    allv = _count(grade_rows(b["op"], start, end, b["vol_sexes"], ex), cf, gf)
-    steer = _count(grade_rows(b["op"], start, end, [b["sex"]["steer"]], ex), cf, gf)
-    return {"total": allv, "steer": steer}
+    """도매시장 한우 경락두수(결함 포함, 등외 포함): 전체(암·수·거세·기타)와 거세우."""
+    b = CFG["cattle_detail"]
+    total = steer = 0
+    for sex in b["vol_sexes"]:
+        types = cattle_comp(start, end, "all", sex, b["defect_vol"])
+        t = pick_type(types)
+        n = _tot(types[t]) if t else 0
+        total += n
+        if sex == b["sex"]["steer"]:
+            steer = n
+    return {"total": total, "steer": steer}
+
+
+def cattle_check(d):
+    """점검: gradeType 별 합계가 서로 맞는지, 농협음성 조회가 비어 있지 않은지."""
+    b = CFG["cattle_detail"]
+    types = cattle_comp(d, d, "all", b["sex"]["steer"], b["defect_price"])
+    eum = cattle_comp(d, d, "eum", b["sex"]["steer"], b["defect_price"])
+    parts, tots = [], []
+    for t, rows in sorted(types.items()):
+        n = int(_tot(rows)); tots.append(n)
+        parts.append("%s=%s두%s" % (t or "(없음)", f"{n:,}", "·등외 있음" if any(is_out(g) for g in rows) else ""))
+    chosen = pick_type(types)
+    en = int(_tot(eum[pick_type(eum)])) if eum and pick_type(eum) else 0
+    msg = "%s 거세 전체시장 gradeType별 두수 [%s] → 사용: %s · 농협음성 %s두" % (d.isoformat(), ", ".join(parts), chosen or "-", f"{en:,}")
+    if len(tots) > 1 and min(tots) > 0 and max(tots) / min(tots) > 1.03:
+        msg += " → 참고: gradeType별 두수가 다름(포괄 범위가 다른 것으로 보임). 가격이 KAPE와 다르면 config.json cattle_detail.grade_type 을 'A' 또는 'B'로 지정해 보세요"
+    if not tots:
+        msg += " → 경고: 전체 시장 조회 결과 없음"
+    elif en == 0:
+        msg += " → 경고: 농협음성(코드 %s) 결과 없음. 도매시장코드가 맞는지 확인 필요" % b.get("eum")
+    elif tots and en > max(tots):
+        msg += " → 경고: 농협음성이 전체보다 큼. 전체 시장 조회(abattCode 생략)가 맞지 않는 것으로 보임"
+    return msg
 
 
 CATTLE_CARDS = [("cow_nat", "전국 암소(결함, 등외 제외)"), ("steer_nat", "전국 거세(결함, 등외 제외)"), ("steer_eum", "농협음성 거세(결함, 등외 제외)")]
@@ -548,8 +647,8 @@ def pig_day(d):
 
 
 def cattle_day(d):
-    s = cattle_stats(d, d)
-    v = {k: round(s[f"{k}_nat"][0]) for k in ("cow", "steer") if s.get(f"{k}_nat")}
+    st = cattle_stats(d, d)
+    v = {k: round(st.get(f"{k}_nat")[0]) for k in ("cow", "steer") if st.get(f"{k}_nat")}
     return v or None
 
 
@@ -918,15 +1017,19 @@ def main():
         # --- 한우 ---
         out.setdefault("cattle", {})
         try:
-            cc = make_cards(cattle_stats, CATTLE_CARDS)
+            cc = make_cards(cattle_stats, CATTLE_CARDS, "steer_nat")
             if cc:
                 out["cattle"]["cards"] = cc["cards"]; out["cattle"]["card_date"] = cc["date"]
                 status["cattle_days"] = cc["diag"]
+                try:
+                    status["cattle_check"] = cattle_check(cc["target"])
+                except Exception as e:
+                    status["cattle_check"] = f"ERROR {e}"
             status["cattle_cards"] = ("ok(" + cc["date"] + ")") if cc else "최근 10일 데이터 없음 - 이전 값 유지"
         except Exception as e:
             status["cattle_cards"] = f"ERROR {e}"
         try:
-            rows, stopped = update_hist(DATA / "cattle_hist.json", cattle_day, 2, cattle_stats, "steer_nat")
+            rows, stopped = update_hist(DATA / "cattle_hist.json", cattle_day, 3, cattle_stats, "steer_nat", ver=CAT_VER)
             if rows:
                 out["cattle"]["trend"] = {
                     "steer": {"label": "전국 거세(결함·등외 제외)", "series": sorted((d, v["steer"]) for d, v in rows.items() if "steer" in v)},
