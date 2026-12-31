@@ -32,6 +32,9 @@ th,td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}
 th:first-child,td:first-child{text-align:left}
 th{font-size:12px;color:var(--sub);font-weight:600}
 svg{width:100%;height:auto;display:block;max-height:230px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:8px 0}
+.stat{background:var(--bg);border-radius:8px;padding:8px}
+.stat b{display:block;font-size:16px}
 /* KAPE 스타일 가격 패널 */
 .panel{grid-column:1/-1;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(290px,1fr))}
 .pc{background:var(--card);border:1.5px solid var(--pb);border-radius:14px;padding:14px 14px 10px;text-align:center}
@@ -52,20 +55,17 @@ ul{margin:4px 0 0;padding-left:18px;font-size:14px;line-height:1.6}
 .al.ok{background:var(--bg);color:var(--sub)}
 select{padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--tx);font-size:14px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:6}
-nav button{flex:1;border:0;background:transparent;color:var(--sub);padding:9px 0 7px;font-size:12px;cursor:pointer}
+nav button{flex:1;border:0;background:transparent;color:var(--sub);padding:9px 0 7px;font-size:11px;cursor:pointer}
 nav button .i{display:block;font-size:20px}
 nav button.on{color:var(--acc);font-weight:700}
 .links a{margin-right:12px;font-size:13px;color:var(--down)}
 .src{font-size:11px;color:var(--sub);margin-top:8px}
-nav button{font-size:11px}
-.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:8px 0}
-.stat{background:var(--bg);border-radius:8px;padding:8px}
-.stat b{display:block;font-size:16px}
 .tile{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;max-width:340px;margin:0 auto}
 .tile div{aspect-ratio:1.25;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;background:var(--bg);color:var(--sub);line-height:1.2}
 .tile div b{font-size:15px}
 .tile div.hit{color:#fff}
-.chip{display:inline-block;padding:1px 7px;border-radius:99px;background:var(--bg);font-size:11px;color:var(--sub)}
+.conv{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 4px}
+.conv .stat b{font-size:18px}
 </style>
 </head>
 <body>
@@ -77,7 +77,7 @@ nav button{font-size:11px}
 const $=(s,r=document)=>r.querySelector(s);
 const fmt=(n,d=0)=>Number(n).toLocaleString("ko-KR",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=n=>(n>0?"+":"")+n;
-const signed=n=>(n>0?"+":n<0?"-":"")+fmt(Math.abs(n));
+const signed=(n,d=0)=>(n>0?"+":n<0?"-":"")+fmt(Math.abs(n),d);
 const cls=n=>n>0?"up":n<0?"down":"";
 let DATA,OUT,CHK; const S={tab:"pig",pigRange:"D",feedRange:90,newsTag:null,dis:null,region:"37.57,126.98",trend:{}};
 
@@ -92,12 +92,13 @@ function aggregate(series,range){
   return group(series,d=>d.slice(0,4));
 }
 const pct=(a,b)=>b?((a-b)/b*100):0;
-function line(pts,h=170,color="var(--acc)",labels=true){
+function line(pts,h=170,color="var(--acc)",labels=true,dg){
   if(pts.length<2)return `<div class="sub">데이터가 부족합니다. (이력이 쌓이면 표시됩니다)</div>`;
   const w=520,v=pts.map(p=>p[1]),min=Math.min(...v),max=Math.max(...v),pad=(max-min)*.15||1,lo=min-pad,hi=max+pad,n=pts.length;
   const x=i=>8+i*(w-16)/(n-1),y=t=>h-18-((t-lo)/(hi-lo))*(h-34);
   const P=pts.map((p,i)=>`${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
-  const lab=labels?`<text x="8" y="12" font-size="11" fill="var(--sub)">최고 ${fmt(max,max<100?1:0)}</text><text x="8" y="${h-4}" font-size="11" fill="var(--sub)">${pts[0][0]}</text><text x="${w-8}" y="${h-4}" font-size="11" text-anchor="end" fill="var(--sub)">${pts[n-1][0]}</text>`:"";
+  const d=dg!=null?dg:(max<100?1:0);
+  const lab=labels?`<text x="8" y="12" font-size="11" fill="var(--sub)">최고 ${fmt(max,d)}</text><text x="8" y="${h-4}" font-size="11" fill="var(--sub)">${pts[0][0]}</text><text x="${w-8}" y="${h-4}" font-size="11" text-anchor="end" fill="var(--sub)">${pts[n-1][0]}</text>`:"";
   return `<svg viewBox="0 0 ${w} ${h}" role="img"><polygon points="8,${h-18} ${P} ${w-8},${h-18}" fill="${color}" opacity=".12"/><polyline points="${P}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round"/><circle cx="${x(n-1)}" cy="${y(v[n-1])}" r="4" fill="${color}"/>${lab}</svg>`;
 }
 function bars(items,h=150){
@@ -109,16 +110,16 @@ const seg=(opts,cur,key)=>`<div class="seg">${opts.map(o=>`<button type="button"
 
 /* ---------- 공용 카드 ---------- */
 const kd=d=>{const m=(d||"").match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[1].slice(2)}년 ${+m[2]}월 ${+m[3]}일`:"";};
-function cmpRow(c){
+function cmpRow(c,dg=0){
   if(c.diff==null)return `<div class="cmp"><span class="lb">${c.label}</span><span class="sub">–</span><span class="sub">–</span></div>`;
   const k=cls(c.diff), ar=c.diff>0?"↑":c.diff<0?"↓":"–";
-  return `<div class="cmp"><span class="lb">${c.label}</span><b class="${k}">${ar} ${Math.abs(c.pct).toFixed(1)}%</b><span class="${k}">${signed(c.diff)}</span></div>`;
+  return `<div class="cmp"><span class="lb">${c.label}</span><b class="${k}">${ar} ${Math.abs(c.pct).toFixed(1)}%</b><span class="${k}">${signed(c.diff,dg)}</span></div>`;
 }
-function bigCard(title,value,unit,cmp,foot){
+function bigCard(title,value,unit,cmp,foot,dg=0){
   const k=cmp&&cmp[0]&&cmp[0].diff!=null?cls(cmp[0].diff):"";   // 큰 숫자 색: 첫 비교(전주) 기준
-  return `<div class="pc"><div class="t">${title}</div><div class="n ${k}">${fmt(value)}</div><div class="u">${unit}</div>${(cmp||[]).map(cmpRow).join("")}<div class="pf">${foot||""}</div></div>`;
+  return `<div class="pc"><div class="t">${title}</div><div class="n ${k}">${fmt(value,dg)}</div><div class="u">${unit}</div>${(cmp||[]).map(x=>cmpRow(x,dg)).join("")}<div class="pf">${foot||""}</div></div>`;
 }
-const priceCard=(c,date)=>bigCard(c.title,c.price,c.unit||"원/kg",c.cmp,`${kd(c.date||date)}${c.cnt!=null?" · 두수 "+fmt(c.cnt):""}`);
+const priceCard=(c,date)=>bigCard(c.title,c.price,c.unit||"원/kg",c.cmp,`${kd(c.date||date)}${c.cnt!=null?" · 두수 "+fmt(c.cnt):""}`,c.digits||0);
 function volPanel(v,title){
   if(!v||!v.items||!v.items.length)return "";
   return `<div class="card wide" style="padding:10px 14px"><h2 style="margin:0">${title} <span>${v.label}</span></h2></div>
@@ -133,7 +134,7 @@ function trendCard(P,key,title){
   return `<div class="card wide"><h2>${title} 경락가격 추이 · ${cur.label} ${seg([["D","일간"],["W","주간"],["M","월간"],["Y","연간"]],S.pigRange,"pigRange")}</h2>${sel}${line(aggregate(cur.series,S.pigRange))}
   <div class="src">주간·월간·연간은 해당 기간 평균입니다. 현재 이력 ${cur.series.length}일.</div></div>`;
 }
-function regionTable(r,withDiff){
+function regionTable(r){
   return `<table><tr><th>권역</th><th>가격(원/kg)</th><th>두수</th></tr>${(r||[]).map(x=>`<tr><td>${x.name}</td><td>${fmt(x.price)}</td><td>${x.cnt!=null?fmt(x.cnt):"-"}</td></tr>`).join("")||`<tr><td colspan=3 class="sub">데이터 없음</td></tr>`}</table>`;
 }
 const NODATA=n=>`<div class="card wide"><h2>${n}</h2><div class="sub">아직 데이터가 없습니다. GitHub Actions 'Update data'를 실행하면 표시됩니다. (키·설정은 README 참고)</div></div>`;
@@ -149,7 +150,7 @@ function viewPig(){
     <div class="${cls(d)}">전일 대비 ${signed(d)} (${sgn(pct(l[1],p[1]).toFixed(1))}%)</div>
     <div class="src">축산물품질평가원 돈육대표가격(돈육지수). 경락가격과 산출 기준이 달라 값이 다릅니다.</div></div>`;}
   return `${cards.length?`<div class="panel">${cards.map(c=>priceCard(c,P.card_date)).join("")}</div>
-    <div class="card wide" style="padding:8px 14px"><div class="src" style="margin:0">출처: 축산물품질평가원 경락가격(탕박·암수거세 두수 가중평균). 일평균은 기간 두수 가중평균, 평년은 직전 5개년 동월 평균으로 계산한 값이라 KAPE 공식 표시와 약간 다를 수 있습니다.</div></div>`:""}
+    <div class="card wide" style="padding:8px 14px"><div class="src" style="margin:0">출처: 축산물품질평가원 경락가격(탕박·암수거세 두수 가중평균). 집계가 끝나지 않은 날(두수가 평소의 30% 미만)은 제외하고 가장 최근 완료일 기준으로 표시합니다. 일평균은 기간 두수 가중평균, 평년은 직전 5개년 동월 평균으로 계산한 값이라 KAPE 공식 표시와 약간 다를 수 있습니다.</div></div>`:""}
   ${volPanel(P.volume,"도매시장 경락두수")}
   ${trendCard(P,"pig","전국")}
   <div class="card"><h2>등급별 경락가격 <span>${P.grade_date||""}</span></h2>
@@ -166,7 +167,7 @@ function viewCattle(){
   const P=DATA.cattle||{}, cards=P.cards||[];
   if(!cards.length)return NODATA("한우 경락가격");
   return `<div class="panel">${cards.map(c=>priceCard(c,P.card_date)).join("")}</div>
-  <div class="card wide" style="padding:8px 14px"><div class="src" style="margin:0">출처: 축산물품질평가원 소도체 경락가격(결함 제외, 등외 제외, 두수 가중평균). 농협음성은 거세 기준으로 산출했습니다. 일평균·평년은 직접 계산한 값이라 공식 표시와 약간 다를 수 있습니다.</div></div>
+  <div class="card wide" style="padding:8px 14px"><div class="src" style="margin:0">출처: 축산물품질평가원 소도체 경락가격(결함 제외, 등외 제외, 두수 가중평균). 집계가 끝나지 않은 날은 제외합니다. 농협음성은 거세 기준으로 산출했습니다. 일평균·평년은 직접 계산한 값이라 공식 표시와 약간 다를 수 있습니다.</div></div>
   ${volPanel(P.volume,"도매시장 경락두수")}
   ${trendCard(P,"cattle","한우")}
   <div class="card"><h2>권역별 경락가격 (한우)</h2>${regionTable(P.regions)}</div>
@@ -181,29 +182,35 @@ function viewPoultry(){
   const cur=ids.length?P.series[S.trend.poultry]:null;
   const sel=ids.length>1?`<div class="tags" style="margin:0 0 8px">${ids.map(i=>`<button type="button" class="${i==S.trend.poultry?"on":""}" data-k="trendsel" data-key="poultry" data-v="${i}">${P.series[i].label}</button>`).join("")}</div>`:"";
   return `<div class="panel">${P.cards.map(c=>priceCard(c)).join("")}</div>
-  ${cur?`<div class="card wide"><h2>가격 추이 · ${cur.label} ${seg([["D","일간"],["W","주간"],["M","월간"],["Y","연간"]],S.pigRange,"pigRange")}</h2>${sel}${line(aggregate(cur.series,S.pigRange))}</div>`:""}
-  <div class="card wide"><div class="src" style="margin:0">출처: 축산물품질평가원 가금산물 일일거래가격정보. 평년·전년 비교는 이력이 쌓인 뒤 표시됩니다.</div></div>`;
+  ${cur?`<div class="card wide"><h2>가격 추이 · ${cur.label} ${seg([["D","일간"],["W","주간"],["M","월간"],["Y","연간"]],S.pigRange,"pigRange")}</h2>${sel}${line(aggregate(cur.series,S.pigRange),170,"var(--acc)",true,cur.digits||0)}</div>`:""}
+  <div class="card wide"><div class="src" style="margin:0">출처: 축산물품질평가원 가금산물 일일거래가격정보. 계란은 API의 30개 기준 가격을 30으로 나눈 1개당 가격입니다. 평년·전년 비교는 이력이 쌓인 뒤 표시됩니다.</div></div>`;
 }
 
-/* ---------- 탭: 사료·환율 ---------- */
-function feedCard(label,unit,series,digits=0){
+/* ---------- 탭: 환율,곡물 ---------- */
+const CONV={corn:{kg:25.4012,cent:true,note:"옥수수 1부셸=25.40kg"},wheat:{kg:27.2155,cent:true,note:"소맥 1부셸=27.22kg"},soymeal:{kg:907.185,cent:false,note:"대두박 1쇼트톤=907.2kg"}};
+function feedCard(label,unit,series,digits,wide,extraTop,extraBottom){
   const last=series.at(-1),prev=series.at(-2)||last,pts=series.slice(-S.feedRange);
   const d=last[1]-prev[1];
-  return `<div class="card"><h2>${label} <span>${last[0]}</span></h2>
+  return `<div class="card${wide?" wide":""}"><h2>${label} <span>${last[0]}</span></h2>
   <div class="big">${fmt(last[1],digits)}<span class="unit"> ${unit}</span></div>
-  <div class="${cls(d)}">전일 대비 ${sgn(d.toFixed(digits))} (${sgn(pct(last[1],prev[1]).toFixed(1))}%)</div>${line(pts,120,"var(--down)",false)}
-  <div class="sub">기간 최고 ${fmt(Math.max(...pts.map(p=>p[1])),digits)} · 최저 ${fmt(Math.min(...pts.map(p=>p[1])),digits)}</div></div>`;
+  <div class="${cls(d)}">전일 대비 ${sgn(d.toFixed(digits))} (${sgn(pct(last[1],prev[1]).toFixed(1))}%)</div>${extraTop||""}${line(pts,wide?150:120,"var(--down)",false)}
+  <div class="sub">기간 최고 ${fmt(Math.max(...pts.map(p=>p[1])),digits)} · 최저 ${fmt(Math.min(...pts.map(p=>p[1])),digits)}</div>${extraBottom||""}</div>`;
 }
 function viewFeed(){
-  const c=DATA.cbot||{};
-  return `<div class="card wide"><h2>기간 ${seg([[30,"1개월"],[90,"3개월"],[250,"1년"]],S.feedRange,"feedRange")}</h2>
-  <div class="sub">시카고 선물(CBOT) 종가 기준, 하루 1회 갱신</div></div>
-  ${Object.values(c).map(x=>feedCard(x.label,x.unit,x.series)).join("")}
-  ${DATA.fx?feedCard("원/달러 환율","원",DATA.fx.series,1):""}
-  <div class="card wide"><div class="src">시카고 선물: 비공식 무료 시세 종가(연속월물) · 환율: 한국은행 ECOS. 단위·월물은 수집 소스 기준이며 의사결정 전 공식 시세로 확인하세요.</div></div>`;
+  const c=DATA.cbot||{}, fx=DATA.fx&&DATA.fx.series, fxv=fx&&fx.length?fx.at(-1)[1]:null;
+  const range=`<div class="card wide" style="padding:10px 14px"><h2 style="margin:0">차트 기간 ${seg([[30,"1개월"],[90,"3개월"],[250,"1년"]],S.feedRange,"feedRange")}</h2></div>`;
+  const fxc=fx&&fx.length?feedCard("원/달러 환율 (USD/KRW)","원",fx,1,true):`<div class="card wide"><h2>원/달러 환율</h2><div class="sub">환율 데이터 없음 (ECOS_KEY 확인)</div></div>`;
+  const grains=Object.entries(c).map(([k,x])=>{
+    const cv=CONV[k]; let conv="";
+    if(cv){const usd=(cv.cent?x.series.at(-1)[1]/100:x.series.at(-1)[1])/cv.kg, krw=fxv?usd*fxv:null;
+      conv=`<div class="conv"><div class="stat"><span class="sub">달러/kg</span><b>$${usd.toFixed(3)}</b></div><div class="stat"><span class="sub">원/kg${fxv?` (환율 ${fmt(fxv)}원)`:""}</span><b>${krw!=null?fmt(krw)+"원":"–"}</b></div></div>`;}
+    return feedCard(x.label+" (CBOT)",x.unit,x.series,1,false,conv);
+  }).join("");
+  return `${fxc}${range}${grains}
+  <div class="card wide"><div class="src" style="margin:0">시카고 선물(CBOT) 종가, 하루 1회 갱신. 옥수수·소맥은 ¢(센트)/부셸, 대두박은 $/쇼트톤 단위입니다. kg당 환산 기준: ${Object.values(CONV).map(v=>v.note).join(", ")}. 원/kg은 최근 환율(한국은행 고시)을 적용한 참고값입니다. 선물은 비공식 무료 시세(연속월물)이므로 의사결정 전 공식 시세로 확인하세요.</div></div>`;
 }
 
-/* ---------- 탭: 질병·방역 ---------- */
+/* ---------- 탭: 질병 ---------- */
 const TILES={인천:[0,0],서울:[1,0],강원:[2,0],경기:[1,1],충남:[0,2],세종:[1,2],충북:[2,2],경북:[3,2],전북:[0,3],대전:[1,3],대구:[3,3],울산:[4,3],전남:[0,4],광주:[1,4],경남:[2,4],부산:[3,4],제주:[0,5]};
 function tileMap(counts){
   const mx=Math.max(1,...Object.values(counts));
@@ -212,27 +219,32 @@ function tileMap(counts){
   return `<div class="tile">${grid.join("")}</div>`;
 }
 function viewDisease(){
-  const D=DATA.disease, tags=Object.keys(DATA.news||{}); if(!S.newsTag)S.newsTag=tags[0];
+  const D=DATA.disease, tags=Object.keys(DATA.news||{}); if(!S.newsTag||!tags.includes(S.newsTag))S.newsTag=tags[0];
   const list=((DATA.news||{})[S.newsTag]||[]);
   let top="";
   if(D&&D.monthly){
-    const ds=Object.keys(D.monthly).sort((a,b)=>Object.values(D.monthly[b]).reduce((x,y)=>x+y,0)-Object.values(D.monthly[a]).reduce((x,y)=>x+y,0));
-    if(!S.dis||!D.monthly[S.dis])S.dis=ds[0];
-    const m=D.monthly[S.dis]||{}, today=new Date();
+    const sum=o=>Object.values(o||{}).reduce((x,y)=>x+y,0), today=new Date();
+    const c365=n=>((D.counts||{})[n]||{}).d365||0;
+    const core=D.core||[], others=Object.keys(D.monthly).filter(x=>!core.includes(x)&&sum(D.monthly[x])>0).sort((a,b)=>sum(D.monthly[b])-sum(D.monthly[a])).slice(0,6);
+    const ds=[...core,...others];
+    if(!S.dis||!ds.includes(S.dis))S.dis=ds.slice().sort((a,b)=>c365(b)-c365(a))[0];
+    const m=D.monthly[S.dis]||{}, cn=(D.counts||{})[S.dis]||{d30:0,d90:0,d365:0};
     const keys=[];for(let i=11;i>=0;i--){const d=new Date(today.getFullYear(),today.getMonth()-i,1);keys.push(d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"));}
     const bar=keys.map(k=>[k.slice(2).replace("-","."),m[k]||0]);
-    const rec=(D.recent||[]).filter(r=>r.disease===S.dis);
-    const lastDate=D.latest||"";
-    const ago=lastDate?Math.round((today-new Date(lastDate))/864e5):null;
-    const c30=rec.filter(r=>(today-new Date(r.date))/864e5<=30).length, c90=rec.filter(r=>(today-new Date(r.date))/864e5<=90).length;
-    top=`<div class="card wide"><h2>국내 발생 현황 (건별 발생정보) <span>자료 최신 발생일 ${lastDate||"-"}${ago!=null?` (${ago}일 전)`:""}</span></h2>
-      <div class="tags">${ds.map(t=>`<button type="button" class="${t==S.dis?"on":""}" data-k="dis" data-v="${t}">${t}</button>`).join("")}</div>
-      <div class="stats" style="grid-template-columns:repeat(3,1fr)"><div class="stat"><span class="sub">최근 30일</span><b>${c30}건</b></div><div class="stat"><span class="sub">최근 90일</span><b>${c90}건</b></div><div class="stat"><span class="sub">최근 12개월</span><b>${bar.reduce((a,b)=>a+b[1],0)}건</b></div></div>
-      <div class="src">건수는 발생 농장(건) 기준입니다. 이 정보는 공공데이터포털 갱신 상황에 따라 실제 발생보다 늦을 수 있으니, 최신 상황은 KAHIS/뉴스로 함께 확인하세요.</div></div>
+    const rec=(D.recent_by||{})[S.dis]||[];
+    const last=(D.last_seen||{})[S.dis], ago=last?Math.round((today-new Date(last))/864e5):null;
+    const latestAgo=D.latest?Math.round((today-new Date(D.latest))/864e5):null;
+    const stale=latestAgo!=null&&latestAgo>60?`<div class="card wide" style="border-color:var(--warn);background:var(--warnbg)"><div style="font-size:14px;line-height:1.5">⚠ 이 자료(건별 발생정보)의 <b>가장 최근 발생일은 ${D.latest}</b>(${latestAgo}일 전)입니다. 이후 발생분은 이 자료에 반영되지 않았을 수 있으니, 최신 상황은 아래 뉴스와 KAHIS로 확인하세요.</div></div>`:"";
+    top=`${stale}<div class="card wide"><h2>국내 발생 현황 (건별 발생정보) <span>자료 최신 ${D.latest||"-"}</span></h2>
+      <div class="tags">${ds.map(t=>`<button type="button" class="${t==S.dis?"on":""}" data-k="dis" data-v="${t}">${t}${c365(t)?` <span class="sub">${c365(t)}</span>`:""}</button>`).join("")}</div>
+      <div class="stats" style="grid-template-columns:repeat(3,1fr)"><div class="stat"><span class="sub">최근 30일</span><b>${cn.d30}건</b></div><div class="stat"><span class="sub">최근 90일</span><b>${cn.d90}건</b></div><div class="stat"><span class="sub">최근 12개월</span><b>${cn.d365}건</b></div></div>
+      <div class="stat" style="margin-top:0"><span class="sub">마지막 발생 (최근 3년 자료 중)</span><b>${last?`${last} (${ago}일 전)`:"기록 없음"}</b></div>
+      ${last?"":`<div class="src">이 자료에서는 최근 3년간 확인된 ${S.dis} 발생 기록이 없습니다. 실제로 발생이 없었거나, 자료에 해당 질병이 포함되지 않았을 수 있습니다.</div>`}
+      <div class="src">건수는 발생 농장(건) 기준입니다. 공공데이터 갱신이 늦을 수 있으니 최신 상황은 KAHIS/뉴스로 함께 확인하세요.</div></div>
     <div class="card"><h2>월별 발생 건수 (${S.dis})</h2>${bars(bar)}</div>
     <div class="card"><h2>시도별 발생 (최근 90일)</h2>${tileMap((D.sido90||{})[S.dis]||{})}<div class="src">시도 단위 약식 지도입니다. 농장 위치·농장명은 표시하지 않습니다.</div></div>
     <div class="card wide"><h2>최근 발생 목록 (${S.dis})</h2><table><tr><th>발생일</th><th>시군</th><th>축종</th><th>두수</th></tr>
-      ${rec.slice(0,10).map(r=>`<tr><td>${r.date}</td><td>${r.sigungu||r.sido}</td><td>${r.species}</td><td>${fmt(r.cnt)}</td></tr>`).join("")||`<tr><td colspan=4 class="sub">최근 기록 없음</td></tr>`}</table></div>`;
+      ${rec.slice(0,10).map(r=>`<tr><td>${r.date}</td><td>${r.sigungu||r.sido}</td><td>${r.species}</td><td>${fmt(r.cnt)}</td></tr>`).join("")||`<tr><td colspan=4 class="sub">기록 없음</td></tr>`}</table></div>`;
     const S2=DATA.disease_stats&&DATA.disease_stats.monthly_farms&&DATA.disease_stats.monthly_farms[S.dis];
     if(S2){const kk=Object.keys(S2).sort().slice(-12);top+=`<div class="card wide"><h2>공식 월별 통계 · 발생 농가수 (${S.dis})</h2>${bars(kk.map(k=>[k.slice(2),S2[k]]))}<div class="src">질병발생 통계 API(연 마감 통계로 최근 월은 비어 있을 수 있음)</div></div>`;}
   } else {
@@ -241,7 +253,7 @@ function viewDisease(){
     <div class="card wide"><h2>최근 발생 기록 (팀 입력)</h2><table><tr><th>일자</th><th>질병</th><th>지역</th></tr>${items.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,8).map(i=>`<tr><td>${i.date}</td><td>${i.disease}</td><td>${i.region}</td></tr>`).join("")||`<tr><td colspan=3 class="sub">기록 없음</td></tr>`}</table></div>`;
   }
   return `${top}
-  <div class="card wide"><h2>최근 뉴스 (자동 수집)</h2>
+  <div class="card wide"><h2>최근 뉴스 · 돼지·소·닭 질병 (자동 수집)</h2>
     <div class="tags">${tags.map(t=>`<button type="button" class="${t==S.newsTag?"on":""}" data-k="newsTag" data-v="${t}">${t}</button>`).join("")}</div>
     <div class="news">${list.map(n=>`<a href="${n.link}" target="_blank" rel="noopener">${n.title}<div class="m">${n.source||""} · ${n.date||""}</div></a>`).join("")||`<div class="sub">기사 없음</div>`}</div>
     <div class="src">뉴스는 제목·링크만 표시합니다. 해외 발생 건수는 자동 수집하지 않으며, 아래 공식 사이트에서 확인하세요.</div></div>
@@ -286,7 +298,7 @@ async function loadWx(){
 }
 
 /* ---------- 라우팅 ---------- */
-const TABS=[["pig","🐖","돼지",viewPig],["cat","🐄","한우",viewCattle],["pou","🐔","육계·계란",viewPoultry],["feed","🌽","사료·환율",viewFeed],["dis","🦠","질병",viewDisease],["chk","✅","이달 점검",viewCheck]];
+const TABS=[["pig","🐖","돼지",viewPig],["cat","🐄","한우",viewCattle],["pou","🐔","육계·계란",viewPoultry],["feed","🌽","환율,곡물",viewFeed],["dis","🦠","질병",viewDisease],["chk","✅","이달 점검",viewCheck]];
 function render(){
   $("#nav").innerHTML=TABS.map(t=>`<button type="button" class="${t[0]===S.tab?"on":""}" data-tab="${t[0]}"><span class="i">${t[1]}</span>${t[2]}</button>`).join("");
   $("#view").innerHTML=TABS.find(t=>t[0]===S.tab)[3]();
