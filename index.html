@@ -9,8 +9,8 @@
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <title>양돈 인사이트</title>
 <style>
-:root{--bg:#f4f6f8;--card:#fff;--tx:#1d2733;--sub:#6b7785;--line:#e3e8ee;--acc:#0b7a3e;--up:#d93025;--down:#1a73e8;--warn:#f9ab00;--warnbg:#fff4d6}
-@media(prefers-color-scheme:dark){:root{--bg:#10151b;--card:#19212a;--tx:#e8edf2;--sub:#97a3b0;--line:#2a3541;--acc:#3ddc84;--up:#ff6b61;--down:#6aa9ff;--warn:#ffc83d;--warnbg:#3a3015}}
+:root{--bg:#f4f6f8;--card:#fff;--tx:#1d2733;--sub:#6b7785;--line:#e3e8ee;--acc:#0b7a3e;--up:#e0182d;--down:#2f55d4;--warn:#f9ab00;--warnbg:#fff4d6;--pb:#c9d3f0}
+@media(prefers-color-scheme:dark){:root{--bg:#10151b;--card:#19212a;--tx:#e8edf2;--sub:#97a3b0;--line:#2a3541;--acc:#3ddc84;--up:#ff6b61;--down:#7aa2ff;--warn:#ffc83d;--warnbg:#3a3015;--pb:#33415c}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;font-family:"Segoe UI","Malgun Gothic",-apple-system,sans-serif;background:var(--bg);color:var(--tx);padding-bottom:calc(64px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:center}
@@ -31,10 +31,17 @@ table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}
 th:first-child,td:first-child{text-align:left}
 th{font-size:12px;color:var(--sub);font-weight:600}
-svg{width:100%;height:auto;display:block}
-.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:8px}
-.stat{background:var(--bg);border-radius:8px;padding:8px}
-.stat b{display:block;font-size:16px}
+svg{width:100%;height:auto;display:block;max-height:230px}
+/* KAPE 스타일 가격 패널 */
+.panel{grid-column:1/-1;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(290px,1fr))}
+.pc{background:var(--card);border:1.5px solid var(--pb);border-radius:14px;padding:14px 14px 10px;text-align:center}
+.pc .t{font-size:15px;font-weight:700;margin-bottom:6px}
+.pc .n{font-size:46px;font-weight:800;line-height:1.05;letter-spacing:-1px}
+.pc .u{font-size:13px;color:var(--sub);margin:2px 0 10px}
+.cmp{display:grid;grid-template-columns:1fr 64px 52px;gap:4px;align-items:center;font-size:12.5px;padding:3px 0;text-align:right}
+.cmp .lb{color:var(--sub);text-align:right;padding-right:6px}
+.cmp b{font-weight:600}
+.pf{font-size:11px;color:var(--sub);margin-top:8px;text-align:left}
 .news a{display:block;padding:8px 0;border-bottom:1px solid var(--line);color:var(--tx);text-decoration:none;font-size:14px;line-height:1.35}
 .news .m{font-size:11px;color:var(--sub)}
 .tags{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
@@ -61,6 +68,7 @@ nav button.on{color:var(--acc);font-weight:700}
 const $=(s,r=document)=>r.querySelector(s);
 const fmt=(n,d=0)=>Number(n).toLocaleString("ko-KR",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=n=>(n>0?"+":"")+n;
+const signed=n=>(n>0?"+":n<0?"-":"")+fmt(Math.abs(n));
 const cls=n=>n>0?"up":n<0?"down":"";
 let DATA,OUT,CHK; const S={tab:"pig",pigRange:"D",feedRange:90,newsTag:null,region:"37.57,126.98"};
 
@@ -76,7 +84,7 @@ function aggregate(series,range){
 }
 const pct=(a,b)=>b?((a-b)/b*100):0;
 function line(pts,h=170,color="var(--acc)",labels=true){
-  if(pts.length<2)return `<div class="sub">데이터가 부족합니다.</div>`;
+  if(pts.length<2)return `<div class="sub">데이터가 부족합니다. (이력이 쌓이면 표시됩니다)</div>`;
   const w=520,v=pts.map(p=>p[1]),min=Math.min(...v),max=Math.max(...v),pad=(max-min)*.15||1,lo=min-pad,hi=max+pad,n=pts.length;
   const x=i=>8+i*(w-16)/(n-1),y=t=>h-18-((t-lo)/(hi-lo))*(h-34);
   const P=pts.map((p,i)=>`${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
@@ -91,36 +99,42 @@ function bars(items,h=150){
 const seg=(opts,cur,key)=>`<div class="seg">${opts.map(o=>`<button type="button" class="${o[0]==cur?"on":""}" data-k="${key}" data-v="${o[0]}">${o[1]}</button>`).join("")}</div>`;
 
 /* ---------- 탭: 돈가 ---------- */
+function cmpRow(c){
+  if(c.diff==null)return `<div class="cmp"><span class="lb">${c.label}</span><span class="sub">–</span><span class="sub">–</span></div>`;
+  const k=cls(c.diff), ar=c.diff>0?"↑":c.diff<0?"↓":"–";
+  return `<div class="cmp"><span class="lb">${c.label}</span><b class="${k}">${ar} ${Math.abs(c.pct).toFixed(1)}%</b><span class="${k}">${signed(c.diff)}</span></div>`;
+}
+const kd=d=>{const m=(d||"").match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[1].slice(2)}년 ${+m[2]}월 ${+m[3]}일`:"";};
+function priceCard(c,date){
+  const k=c.cmp&&c.cmp[0]&&c.cmp[0].diff!=null?cls(c.cmp[0].diff):"";   // 큰 숫자 색: 전주 동요일 대비 기준
+  return `<div class="pc"><div class="t">${c.title}</div><div class="n ${k}">${fmt(c.price)}</div><div class="u">원/kg</div>
+    ${(c.cmp||[]).map(cmpRow).join("")}
+    <div class="pf">${kd(date)} · 두수 ${fmt(c.cnt)} · 탕박 기준</div></div>`;
+}
 function viewPig(){
-  const s=DATA.pig.series, last=s.at(-1), prev=s.at(-2)||last;
-  const dd=last[1]-prev[1];
-  const w1=avg(s.slice(-5).map(x=>x[1])), w0=avg(s.slice(-10,-5).map(x=>x[1]));
-  const m1=avg(s.slice(-21).map(x=>x[1])), m0=avg(s.slice(-42,-21).map(x=>x[1]));
-  const y=s.filter(x=>x[0].slice(0,7)===last[0].slice(0,7)).map(x=>x[1]);
-  const ly=s.filter(x=>x[0].slice(0,7)===(+last[0].slice(0,4)-1)+last[0].slice(4,7)).map(x=>x[1]);
-  const yoy=ly.length&&y.length?pct(avg(y),avg(ly)):null;
-  const pts=aggregate(s,S.pigRange);
-  const g=DATA.pig.grades||[], r=DATA.pig.regions||[];
+  const P=DATA.pig||{}, cards=P.cards||[];
+  const ns=P.nat_series||[], rep=P.series||[];
+  const pts=aggregate(ns,S.pigRange);
+  const g=P.grades||[], r=P.regions||[];
   const tot=g.reduce((a,b)=>a+b.cnt,0);
-  return `
-  <div class="card wide"><h2>돈육대표가격 <span>${last[0]}</span></h2>
-    <div class="big">${fmt(last[1])}<span class="unit"> 원/kg</span></div>
-    <div class="${cls(dd)}">전일 대비 ${sgn(fmt(dd))} (${sgn(pct(last[1],prev[1]).toFixed(1))}%)</div>
-    <div class="stats">
-      <div class="stat"><span class="sub">최근 5영업일 평균 vs 직전 5일</span><b class="${cls(w1-w0)}">${sgn(pct(w1,w0).toFixed(1))}%</b></div>
-      <div class="stat"><span class="sub">최근 1개월 vs 직전 1개월</span><b class="${cls(m1-m0)}">${sgn(pct(m1,m0).toFixed(1))}%</b></div>
-      <div class="stat"><span class="sub">이달 평균 vs 전년 동월</span><b class="${yoy==null?"":cls(yoy)}">${yoy==null?"데이터 부족":sgn(yoy.toFixed(1))+"%"}</b></div>
-      <div class="stat"><span class="sub">최근 30영업일 최고/최저</span><b>${fmt(Math.max(...s.slice(-30).map(x=>x[1])))} / ${fmt(Math.min(...s.slice(-30).map(x=>x[1])))}</b></div>
-    </div></div>
-  <div class="card wide"><h2>가격 추이 ${seg([["D","일간"],["W","주간"],["M","월간"],["Y","연간"]],S.pigRange,"pigRange")}</h2>${line(pts)}
-    <div class="src">주간·월간·연간은 해당 기간 평균입니다.</div></div>
-  <div class="card"><h2>등급별 경락가격 <span>${DATA.pig.grade_date||""}</span></h2>
+  const panel=cards.length?`<div class="panel">${cards.map(c=>priceCard(c,P.card_date)).join("")}</div>
+    <div class="card wide" style="padding:8px 14px"><div class="src" style="margin:0">출처: 축산물품질평가원 경락가격(탕박·암수거세 두수 가중평균). 일평균은 기간 두수 가중평균, 평년은 직전 5개년 동월 평균으로 계산한 값이라 KAPE 공식 표시와 약간 다를 수 있습니다.</div></div>`
+    :`<div class="card wide"><h2>경락가격</h2><div class="sub">아직 데이터가 없습니다. GitHub Actions에서 'Update data'를 실행한 뒤 표시됩니다.</div></div>`;
+  let repCard="";
+  if(rep.length){const l=rep.at(-1),p=rep.at(-2)||l,d=l[1]-p[1];
+    repCard=`<div class="card"><h2>돈육대표가격 <span>${l[0]}</span></h2><div class="big">${fmt(l[1])}</div>
+    <div class="${cls(d)}">전일 대비 ${signed(d)} (${sgn(pct(l[1],p[1]).toFixed(1))}%)</div>
+    <div class="src">축산물품질평가원 돈육대표가격(돈육지수). 경락가격과 산출 기준이 달라 값이 다릅니다.</div></div>`;}
+  return `${panel}
+  <div class="card wide"><h2>전국 경락가격 추이 (등외·제주 제외) ${seg([["D","일간"],["W","주간"],["M","월간"],["Y","연간"]],S.pigRange,"pigRange")}</h2>${line(pts)}
+    <div class="src">주간·월간·연간은 해당 기간 평균입니다. 현재 이력 ${ns.length}일.</div></div>
+  <div class="card"><h2>등급별 경락가격 <span>${P.grade_date||""}</span></h2>
     <table><tr><th>등급</th><th>가격(원/kg)</th><th>두수</th><th>비율</th></tr>
     ${g.map(x=>`<tr><td>${x.name}</td><td>${fmt(x.price)}</td><td>${fmt(x.cnt)}</td><td>${tot?(x.cnt/tot*100).toFixed(1):"-"}%</td></tr>`).join("")||`<tr><td colspan=4 class="sub">데이터 없음</td></tr>`}</table>
-    <div class="src">탕박·박피, 암·수·거세 전체의 두수 가중평균</div></div>
+    <div class="src">탕박, 암·수·거세 전체 두수 가중평균</div></div>
   <div class="card"><h2>권역별 경락가격</h2>
-    <table><tr><th>권역</th><th>가격(원/kg)</th><th>두수</th></tr>${r.map(x=>`<tr><td>${x.name}</td><td>${fmt(x.price)}</td><td>${x.cnt!=null?fmt(x.cnt):"-"}</td></tr>`).join("")||`<tr><td colspan=3 class="sub">데이터 없음</td></tr>`}</table>
-    <div class="src">출처: 축산물품질평가원 (공공데이터포털 API)</div></div>`;
+    <table><tr><th>권역</th><th>가격(원/kg)</th><th>두수</th></tr>${r.map(x=>`<tr><td>${x.name}</td><td>${fmt(x.price)}</td><td>${x.cnt!=null?fmt(x.cnt):"-"}</td></tr>`).join("")||`<tr><td colspan=3 class="sub">데이터 없음</td></tr>`}</table></div>
+  ${repCard}`;
 }
 
 /* ---------- 탭: 사료·환율 ---------- */
@@ -138,16 +152,16 @@ function viewFeed(){
   <div class="sub">시카고 선물(CBOT) 종가 기준, 하루 1회 갱신</div></div>
   ${Object.values(c).map(x=>feedCard(x.label,x.unit,x.series)).join("")}
   ${DATA.fx?feedCard("원/달러 환율","원",DATA.fx.series,1):""}
-  <div class="card wide"><div class="src">시카고 선물: 비공식 무료 시세(Stooq) 종가 · 환율: 한국은행 ECOS. 단위·월물은 수집 소스 기준이며 의사결정 전 공식 시세로 확인하세요.</div></div>`;
+  <div class="card wide"><div class="src">시카고 선물: 비공식 무료 시세 종가(연속월물) · 환율: 한국은행 ECOS. 단위·월물은 수집 소스 기준이며 의사결정 전 공식 시세로 확인하세요.</div></div>`;
 }
 
 /* ---------- 탭: 질병·방역 ---------- */
 function viewDisease(){
   const tags=Object.keys(DATA.news||{}); if(!S.newsTag)S.newsTag=tags[0];
-  const list=(DATA.news[S.newsTag]||[]);
+  const list=((DATA.news||{})[S.newsTag]||[]);
   const items=(OUT.items||[]);
   const months=[...new Set(items.map(i=>i.date.slice(0,7)))].sort().slice(-6);
-  const mt=months.map(m=>[m.slice(2),items.filter(i=>i.date.slice(0,7)===m&&(S.newsTag.startsWith("ASF")?i.disease==="ASF":true)).length]);
+  const mt=months.map(m=>[m.slice(2),items.filter(i=>i.date.slice(0,7)===m&&((S.newsTag||"").startsWith("ASF")?i.disease==="ASF":true)).length]);
   return `
   <div class="card wide"><h2>최근 뉴스 (자동 수집)</h2>
     <div class="tags">${tags.map(t=>`<button type="button" class="${t==S.newsTag?"on":""}" data-k="newsTag" data-v="${t}">${t}</button>`).join("")}</div>
@@ -156,7 +170,7 @@ function viewDisease(){
   <div class="card"><h2>최근 발생 기록 (팀 입력)</h2>
     <table><tr><th>일자</th><th>질병</th><th>지역</th></tr>${items.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,8).map(i=>`<tr><td>${i.date}</td><td>${i.disease}</td><td>${i.region}</td></tr>`).join("")||`<tr><td colspan=3 class="sub">기록 없음</td></tr>`}</table>
     <div class="src">data/outbreaks.json 을 수정하면 반영됩니다.</div></div>
-  <div class="card"><h2>월별 기록 건수${S.newsTag.startsWith("ASF")?" (ASF)":" (전체)"}</h2>${mt.length?bars(mt):`<div class="sub">기록 없음</div>`}</div>
+  <div class="card"><h2>월별 기록 건수${(S.newsTag||"").startsWith("ASF")?" (ASF)":" (전체)"}</h2>${mt.length?bars(mt):`<div class="sub">기록 없음</div>`}</div>
   <div class="card wide links"><h2>공식 확인처</h2>
     <a href="https://home.kahis.go.kr" target="_blank" rel="noopener">KAHIS(국내)</a>
     <a href="https://wahis.woah.org" target="_blank" rel="noopener">WOAH WAHIS(해외)</a>
