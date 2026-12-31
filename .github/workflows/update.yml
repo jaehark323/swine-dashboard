@@ -1,8 +1,8 @@
 name: Update data
 on:
   schedule:
-    - cron: "30 22 * * *"
-    - cron: "30 9 * * *"
+    - cron: "30 22 * * *"   # 매일 07:30 KST
+    - cron: "30 9 * * *"    # 매일 18:30 KST
   workflow_dispatch:
     inputs:
       backfill_days:
@@ -21,6 +21,7 @@ jobs:
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           ECOS_KEY: ${{ secrets.ECOS_KEY }}
+          MAFRA_API_KEY: ${{ secrets.MAFRA_API_KEY }}
           BACKFILL_DAYS: ${{ github.event.inputs.backfill_days || '30' }}
         run: python scripts/fetch_data.py
       - name: Commit
